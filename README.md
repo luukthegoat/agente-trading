@@ -52,6 +52,9 @@ python -m uvicorn app.server:app
 Para que decida Claude, pulsa **🧠 Conectar Claude** en el panel y pega tu clave: se comprueba con una
 llamada de prueba y se guarda en `.env` sin reiniciar nada.
 
+Con Claude conectado, los selectores **Modelo** (Haiku, Sonnet u Opus) y **Claude decide** (cada
+cuántos ciclos, `CLAUDE_CADA`) cambian el ajuste al momento y lo guardan en `.env`.
+
 Abre <http://localhost:8000>. El piloto automático arranca solo (`AUTO_INICIO=true`) y el agente
 opera mientras el servidor siga encendido. **Comprobar ahora** fuerza una comprobación.
 
@@ -85,6 +88,7 @@ python -m unittest discover tests -v                    # tests
 | POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
 | POST | `/api/reiniciar` | Vuelve a 1000 € |
+| POST | `/api/ajustes` | `{"modelo": "claude-sonnet-5-5", "claude_cada": 3}`: guarda en `.env` y aplica sin reiniciar |
 
 ## Estructura
 

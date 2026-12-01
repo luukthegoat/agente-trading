@@ -23,15 +23,22 @@ def preparar(env: Path = Path(".env"), ejemplo: Path = Path(".env.example")) -> 
 
 
 
-def guardar_clave(clave: str, env: Path = Path(".env")) -> None:
-    """Escribe (o borra, con clave vacía) ANTHROPIC_API_KEY en .env sin tocar el resto."""
+def guardar_variable(nombre: str, valor: str, env: Path = Path(".env")) -> None:
+    """Escribe (o vacía) una variable en .env sin tocar el resto del archivo."""
     texto = env.read_text(encoding="utf-8") if env.exists() else ""
-    linea = f"ANTHROPIC_API_KEY={clave}"
-    if re.search(r"^ANTHROPIC_API_KEY=.*$", texto, re.M):
-        texto = re.sub(r"^ANTHROPIC_API_KEY=.*$", lambda _: linea, texto, flags=re.M)
+    linea = f"{nombre}={valor}"
+    patron = rf"^{re.escape(nombre)}=.*$"
+    if re.search(patron, texto, re.M):
+        texto = re.sub(patron, lambda _: linea, texto, flags=re.M)
     else:
         texto = texto.rstrip("\n") + ("\n" if texto else "") + linea + "\n"
     env.write_text(texto, encoding="utf-8")
+
+
+def guardar_clave(clave: str, env: Path = Path(".env")) -> None:
+    """Escribe (o borra, con clave vacía) ANTHROPIC_API_KEY en .env sin tocar el resto."""
+    guardar_variable("ANTHROPIC_API_KEY", clave, env)
+
 
 if __name__ == "__main__":
     print(preparar())

@@ -32,6 +32,34 @@ async function api(ruta, metodo = "GET") {
   return r.json();
 }
 
+const CADA = [1, 2, 3, 5, 10, 20];
+
+function pintarAjustes(e) {
+  const a = e.ajustes, sm = $("#modelo"), sc = $("#claude-cada");
+  if (document.activeElement === sm || document.activeElement === sc) return;  // no pisar lo que se está eligiendo
+  const modelos = { ...a.modelos };
+  if (!modelos[a.modelo]) modelos[a.modelo] = a.modelo;
+  sm.innerHTML = Object.entries(modelos).map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+  sm.value = a.modelo;
+  const minutos = (n) => e.config.modo_mercado === "real" ? ` (~${Math.round(n * e.velocidad / 60)} min)` : "";
+  const valores = CADA.includes(a.claude_cada) ? CADA : [...CADA, a.claude_cada].sort((x, y) => x - y);
+  sc.innerHTML = valores.map((n) => `<option value="${n}">${n === 1 ? "cada ciclo" : `cada ${n} ciclos`}${minutos(n)}</option>`).join("");
+  sc.value = String(a.claude_cada);
+  sm.disabled = sc.disabled = !e.claude_conectado;
+  sm.parentElement.title = e.claude_conectado ? "Modelo que usa Claude para decidir (Haiku es el más barato)" : "Conecta Claude para elegir modelo";
+}
+
+async function guardarAjustes(datos) {
+  const r = await fetch("/api/ajustes", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(datos) });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    alert(typeof d.detail === "string" ? d.detail : "No se pudo guardar el ajuste.");
+  }
+  $("#modelo").blur(); $("#claude-cada").blur();
+  await refrescar();
+}
+
 function pintarKPIs(e) {
   prepararControles(e);
   const real = e.config.modo_mercado === "real";
@@ -65,6 +93,7 @@ function pintarKPIs(e) {
   bc.classList.toggle("conectado", e.claude_conectado);
   bc.textContent = e.claude_conectado ? "🧠 Claude conectado" : "🧠 Conectar Claude";
   bc.title = e.claude_conectado ? "Pulsa para desconectar o cambiar la clave" : "";
+  pintarAjustes(e);
   auto = e.auto;
   $("#btn-auto").textContent = auto ? "⏸ Pausar" : "▶ Piloto automático";
 }
@@ -167,6 +196,9 @@ $("#btn-auto").onclick = (ev) => accion(ev.target, () => api(`/api/auto?activo=$
 $("#velocidad").onchange = () => auto && api(`/api/auto?activo=true&velocidad=${$("#velocidad").value}`, "POST");
 $("#btn-reset").onclick = (ev) => confirm("¿Reiniciar la simulación con el capital inicial? Se borra el historial.")
   && accion(ev.target, () => api("/api/reiniciar", "POST"));
+
+$("#modelo").onchange = () => guardarAjustes({ modelo: $("#modelo").value });
+$("#claude-cada").onchange = () => guardarAjustes({ claude_cada: Number($("#claude-cada").value) });
 
 $("#btn-claude").onclick = async () => {
   if ($("#btn-claude").classList.contains("conectado")) {

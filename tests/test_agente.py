@@ -266,5 +266,39 @@ class TestClave(unittest.TestCase):
         self.assertEqual(otro.read_text(), "ANTHROPIC_API_KEY=sk-ant-x\n")
 
 
+class TestAjustes(unittest.TestCase):
+    def test_guardar_variable_sustituye_o_anade(self):
+        from pathlib import Path
+        from agente.preparar_env import guardar_variable
+        env = Path(tempfile.mkdtemp()) / ".env"
+        env.write_text("MODELO=claude-haiku-5-5\nCLAUDE_CADA=5\n")
+        guardar_variable("MODELO", "claude-opus-5-5", env)
+        guardar_variable("CLAUDE_CADA", "2", env)
+        guardar_variable("NUEVA", "x", env)
+        self.assertEqual(env.read_text(), "MODELO=claude-opus-5-5\nCLAUDE_CADA=2\nNUEVA=x\n")
+
+    def test_endpoint_ajustes_aplica_sin_reiniciar(self):
+        from fastapi import HTTPException
+        from app import server
+        tmp = tempfile.mkdtemp()
+        cfg = cfg_test()
+        cfg.db_path = os.path.join(tmp, "t.db")
+        m = Motor(cfg)
+        m.claude = object()
+        server.app.state.piloto = server.Piloto(m)
+        guardadas = {}
+        with mock.patch.object(server, "guardar_variable", lambda k, v: guardadas.__setitem__(k, v)), \
+                mock.patch.dict(os.environ, {}):
+            r = server.ajustes(server.Ajustes(modelo="claude-sonnet-5-5", claude_cada=3))
+            self.assertEqual(r, {"modelo": "claude-sonnet-5-5", "claude_cada": 3})
+            self.assertEqual(guardadas, {"MODELO": "claude-sonnet-5-5", "CLAUDE_CADA": "3"})
+            self.assertIsNone(m.claude)
+            self.assertEqual((m.cfg.modelo, m.cfg.claude_cada), ("claude-sonnet-5-5", 3))
+            with self.assertRaises(HTTPException):
+                server.ajustes(server.Ajustes(modelo="gpt-4"))
+            with self.assertRaises(HTTPException):
+                server.ajustes(server.Ajustes(claude_cada=0))
+
+
 if __name__ == "__main__":
     unittest.main()

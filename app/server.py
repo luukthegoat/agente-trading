@@ -14,7 +14,9 @@ from fastapi.staticfiles import StaticFiles
 
 from agente.config import Config
 from agente.motor import Motor
-from agente.preparar_env import guardar_clave
+from agente.preparar_env import guardar_clave, guardar_variable
+
+MODELOS = {"claude-haiku-5-5": "Haiku", "claude-sonnet-5-5": "Sonnet", "claude-opus-5-5": "Opus"}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 ESTATICOS = Path(__file__).parent / "static"
@@ -71,7 +73,9 @@ def inicio():
 def estado():
     p = _piloto()
     return {**p.motor.resumen(), "auto": p.activo, "velocidad": p.velocidad,
-            "claude_conectado": bool(os.environ.get("ANTHROPIC_API_KEY"))}
+            "claude_conectado": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "ajustes": {"modelo": p.motor.cfg.modelo, "claude_cada": p.motor.cfg.claude_cada,
+                        "modelos": MODELOS}}
 
 
 @app.get("/api/historial")
@@ -142,6 +146,33 @@ async def conectar_claude(datos: Clave):
         if motor.cfg.modo_decision == "reglas":
             motor.cfg.modo_decision = "auto"
     return {"ok": True}
+
+
+class Ajustes(BaseModel):
+    modelo: str | None = None
+    claude_cada: int | None = None
+
+
+@app.post("/api/ajustes")
+def ajustes(datos: Ajustes):
+    """Cambia el modelo de Claude y/o cada cuántos ciclos decide; se guarda en .env y aplica sin reiniciar."""
+    if datos.modelo is not None and datos.modelo not in MODELOS:
+        raise HTTPException(400, "Modelo no válido.")
+    if datos.claude_cada is not None and not 1 <= datos.claude_cada <= 100:
+        raise HTTPException(400, "CLAUDE_CADA debe estar entre 1 y 100.")
+    motor = _piloto().motor
+    with motor.lock:
+        if datos.modelo is not None and datos.modelo != motor.cfg.modelo:
+            motor.cfg.modelo = datos.modelo
+            motor.claude = None          # se recrea con el modelo nuevo en el próximo turno de Claude
+            motor.error_claude = None
+            guardar_variable("MODELO", datos.modelo)
+            os.environ["MODELO"] = datos.modelo
+        if datos.claude_cada is not None:
+            motor.cfg.claude_cada = datos.claude_cada
+            guardar_variable("CLAUDE_CADA", str(datos.claude_cada))
+            os.environ["CLAUDE_CADA"] = str(datos.claude_cada)
+    return {"modelo": motor.cfg.modelo, "claude_cada": motor.cfg.claude_cada}
 
 
 @app.delete("/api/clave")
