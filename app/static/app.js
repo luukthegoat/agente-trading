@@ -6,7 +6,25 @@ const num = (v, d = 2) => v == null ? "–" : v.toLocaleString("es-ES", { maximu
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
-let grafico, reparto, auto = false;
+let grafico, reparto, auto = false, modo = null;
+
+const VELOCIDADES = {
+  real: [["60", "Cada minuto"], ["300", "Cada 5 min"], ["900", "Cada 15 min"]],
+  replay: [["0.5", "Muy rápida"], ["3", "Normal"], ["10", "Lenta"]],
+};
+
+function prepararControles(e) {
+  if (modo === e.config.modo_mercado) return;
+  modo = e.config.modo_mercado;
+  const real = modo === "real";
+  $("#velocidad").innerHTML = VELOCIDADES[real ? "real" : "replay"]
+    .map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  const actual = String(e.velocidad);
+  if ([...$("#velocidad").options].some((o) => o.value === actual)) $("#velocidad").value = actual;
+  else $("#velocidad").insertAdjacentHTML("afterbegin", `<option value="${actual}" selected>Cada ${actual} s</option>`);
+  $("#btn-paso").textContent = real ? "Comprobar ahora" : "Avanzar 1 sesión";
+  $("#btn-20").hidden = real;
+}
 
 async function api(ruta, metodo = "GET") {
   const r = await fetch(ruta, { method: metodo });
@@ -15,7 +33,17 @@ async function api(ruta, metodo = "GET") {
 }
 
 function pintarKPIs(e) {
-  $("#cfg").textContent = `Decisor: ${e.config.decisor}${e.config.modelo ? " (" + e.config.modelo + ")" : ""} · mercado: ${e.config.modo_mercado} · precios: ${e.config.fuente_precios}`;
+  prepararControles(e);
+  const real = e.config.modo_mercado === "real";
+  $("#cfg").textContent = `Decisor: ${e.config.decisor}${e.config.modelo ? " (" + e.config.modelo + ")" : ""} · broker: ${e.config.broker} · ${real ? "mercado real" : "histórico (pruebas)"}`;
+  const est = $("#estado-mercado");
+  if (real) {
+    est.className = "estado " + (e.mercado_abierto ? "abierto" : "cerrado");
+    est.textContent = e.mercado_abierto ? "● Mercado abierto" : "○ Mercados cerrados";
+    est.title = e.ultimo_ciclo ? `Última comprobación: ${e.ultimo_ciclo}` : "";
+  } else {
+    est.className = "estado"; est.textContent = "Histórico"; est.title = "";
+  }
   $("#k-valor").textContent = eur(e.valor_total);
   $("#k-rent").innerHTML = `<span class="${signo(e.rentabilidad)}">${pct(e.rentabilidad)}</span> desde ${eur(e.capital_inicial)}`;
   $("#k-efectivo").textContent = eur(e.efectivo);
@@ -24,7 +52,9 @@ function pintarKPIs(e) {
   const vs = e.referencia ? e.valor_total / e.referencia - 1 : null;
   $("#k-vsref").innerHTML = `Agente vs índice: <span class="${signo(vs)}">${pct(vs)}</span>`;
   $("#k-dd").innerHTML = `<span class="neg">${pct(e.max_drawdown)}</span>`;
-  $("#k-fecha").textContent = `Sesión ${e.fecha} · ciclo ${e.ciclos}`;
+  $("#k-fecha").textContent = real
+    ? `Comprobado ${e.ultimo_ciclo ?? "–"} · ${e.ciclos} ciclos operando`
+    : `Sesión ${e.fecha} · ciclo ${e.ciclos}`;
   const o = e.operaciones;
   $("#k-ops").textContent = o.n;
   const acierto = o.cerradas ? Math.round(o.ganadoras / o.cerradas * 100) + " % ganadoras" : "sin ventas aún";
@@ -61,6 +91,7 @@ function pintarMercado(e) {
     <tr><td>${esc(m.simbolo)}</td><td>${num(m.precio)}</td><td class="${signo(m.var_1d)}">${pct(m.var_1d)}</td>
     <td class="${signo(m.momentum20)}">${pct(m.momentum20)}</td><td>${num(m.rsi14, 0)}</td>
     <td class="${m.tendencia === "alcista" ? "pos" : m.tendencia === "bajista" ? "neg" : ""}">${m.tendencia ?? "–"}</td>
+    <td class="${m.abierto ? "pos" : ""}" title="${esc(m.hora ? "Cotización de " + m.hora : "")}">${m.abierto ? "Abierta" : "Cerrada"}</td>
     <td>${m.fuente === "yahoo" ? "Yahoo (real)" : "Sintético"}</td></tr>`).join("");
 }
 
@@ -100,7 +131,7 @@ async function pintarDecisiones() {
     <div>${esc(x.razonamiento)}</div>
     ${x.ordenes.map((o) => `<span class="chip ${o.accion === "compra" ? "pos" : "neg"}">${o.accion} ${esc(o.simbolo)}${o.accion === "compra" ? " " + eur(o.importe) : " " + Math.round(o.fraccion * 100) + " %"}</span>`).join("")}
     ${x.rechazos.map((r) => `<span class="chip">⛔ ${esc(r)}</span>`).join("")}</li>`).join("")
-    : `<li class="meta">El agente aún no ha tomado decisiones. Pulsa «Avanzar» o activa el piloto automático.</li>`;
+    : `<li class="meta">El agente aún no ha tomado decisiones. Operará en cuanto abra alguna bolsa (Madrid 9:00–17:30, Nueva York 15:30–22:00, hora española).</li>`;
 }
 
 async function pintarOperaciones() {

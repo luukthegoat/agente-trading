@@ -22,17 +22,24 @@ class Piloto:
 
     def __init__(self, motor: Motor):
         self.motor = motor
-        self.activo = False
+        self.activo = motor.cfg.auto_inicio
         self.velocidad = motor.cfg.intervalo_seg
         self.tarea: asyncio.Task | None = None
 
     async def bucle(self) -> None:
         while True:
             if self.activo:
-                r = await asyncio.to_thread(self.motor.ciclo)
-                if not r["ok"]:
-                    self.activo = False
-            await asyncio.sleep(self.velocidad if self.activo else 0.5)
+                try:
+                    r = await asyncio.to_thread(self.motor.ciclo)
+                    if not r["ok"]:
+                        self.activo = False
+                except Exception:  # noqa: BLE001 - un fallo puntual (red, etc.) no debe parar el piloto
+                    logging.getLogger("piloto").exception("Fallo en el ciclo")
+            # Espera en pasos cortos para reaccionar rápido si se pausa o cambia la velocidad
+            esperado = 0.0
+            while esperado < (self.velocidad if self.activo else 0.5):
+                await asyncio.sleep(0.5)
+                esperado += 0.5
 
 
 @asynccontextmanager
@@ -82,6 +89,8 @@ def decisiones(limite: int = 30):
 async def ciclo(n: int = 1):
     motor = _piloto().motor
     r = {"ok": True}
+    if motor.cfg.modo_mercado == "real":
+        n = 1  # en real no se puede "adelantar" el tiempo: solo comprobar ahora
     for _ in range(max(1, min(n, 250))):
         r = await asyncio.to_thread(motor.ciclo)
         if not r["ok"]:
@@ -101,6 +110,5 @@ def auto(activo: bool, velocidad: float | None = None):
 @app.post("/api/reiniciar")
 async def reiniciar():
     p = _piloto()
-    p.activo = False
     await asyncio.to_thread(p.motor.reiniciar)
     return {"ok": True}

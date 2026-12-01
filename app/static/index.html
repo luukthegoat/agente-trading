@@ -10,21 +10,16 @@
 <body>
   <header>
     <div>
-      <h1>Agente de Trading <span class="tag">SIMULADO</span></h1>
-      <p class="sub">Paper trading con dinero ficticio · <span id="cfg"></span></p>
+      <h1>Agente de Trading <span class="tag">DINERO FICTICIO</span></h1>
+      <p class="sub"><span id="estado-mercado" class="estado">–</span> Dinero ficticio, precios reales · <span id="cfg"></span></p>
     </div>
     <div class="controles">
       <button id="btn-auto" class="primario">▶ Piloto automático</button>
       <label>Velocidad
-        <select id="velocidad">
-          <option value="0.5">Muy rápida</option>
-          <option value="3" selected>Normal</option>
-          <option value="10">Lenta</option>
-          <option value="300">Tiempo real (5 min)</option>
-        </select>
+        <select id="velocidad"></select>
       </label>
-      <button id="btn-paso">Avanzar 1 sesión</button>
-      <button id="btn-20">+20 sesiones</button>
+      <button id="btn-paso">Comprobar ahora</button>
+      <button id="btn-20" hidden>+20 sesiones</button>
       <button id="btn-reset" class="peligro">Reiniciar</button>
     </div>
   </header>
@@ -55,14 +50,14 @@
     </div>
     <div class="panel ancho">
       <h2>Mercado</h2>
-      <table id="t-mercado"><thead><tr><th>Símbolo</th><th>Precio €</th><th>Día</th><th>Mom. 20d</th><th>RSI</th><th>Tendencia</th><th>Fuente</th></tr></thead><tbody></tbody></table>
+      <table id="t-mercado"><thead><tr><th>Símbolo</th><th>Precio €</th><th>Día</th><th>Mom. 20d</th><th>RSI</th><th>Tendencia</th><th>Bolsa</th><th>Fuente</th></tr></thead><tbody></tbody></table>
     </div>
     <div class="panel ancho">
       <h2>Historial de operaciones</h2>
       <table id="t-ops"><thead><tr><th>Fecha</th><th>Operación</th><th>Valor</th><th>Importe</th><th>Comisión</th><th>P&amp;L</th><th>Decisor</th><th>Motivo</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
-  <footer>Simulación educativa. No es asesoramiento financiero ni opera con dinero real.</footer>
+  <footer>Dinero ficticio con precios reales de mercado. No es asesoramiento financiero ni opera con dinero real.</footer>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -24,6 +24,9 @@ def main() -> None:
         motor.reiniciar()
     for aviso in motor.mercado.avisos:
         print("aviso:", aviso)
+    if cfg.modo_mercado == "real" and args.ciclos > 1:
+        print("Modo real: se hace una sola comprobación (para operar de forma continua usa el servidor web).")
+        args.ciclos = 1
     for _ in range(args.ciclos):
         if not motor.ciclo()["ok"]:
             print("Fin del histórico.")

@@ -23,13 +23,15 @@ class Config:
     capital_inicial: float = 1000.0
     simbolos: list[str] = field(default_factory=lambda: ["AAPL", "MSFT", "NVDA", "AMZN", "SPY", "SAN.MC", "ITX.MC", "IBE.MC"])
     fuente_precios: str = "auto"      # auto | yahoo | sintetico
-    modo_mercado: str = "replay"      # replay | real
+    modo_mercado: str = "real"        # real | replay
     modo_decision: str = "auto"       # auto | claude | reglas
-    modelo: str = "claude-opus-5-5"
+    modelo: str = "claude-haiku-5-5"
     claude_cada: int = 5
     comision_pct: float = 0.1
     comision_min: float = 1.0
-    intervalo_seg: float = 3.0
+    intervalo_seg: float = 300.0      # 5 min en modo real; 3 s en replay si no se indica
+    auto_inicio: bool = True          # el piloto automático arranca solo con el servidor
+    deslizamiento_pct: float = 0.05   # compras algo más caras y ventas algo más baratas
     db_path: str = "trading.db"
     # Límites de riesgo (no configurables por el agente)
     max_peso_posicion: float = 0.25   # máx. 25 % de la cartera en un valor
@@ -37,6 +39,7 @@ class Config:
     stop_loss: float = 0.08           # vender si cae 8 % bajo el coste medio
     take_profit: float = 0.20         # vender la mitad si sube 20 %
     orden_minima: float = 25.0        # no operar por menos de 25 €
+    perdida_max: float = 0.25         # freno: con -25 % sobre el capital inicial solo se permite vender
 
     @property
     def usa_claude(self) -> bool:
@@ -61,6 +64,9 @@ class Config:
         c.claude_cada = max(1, int(e("CLAUDE_CADA", c.claude_cada)))
         c.comision_pct = float(e("COMISION_PCT", c.comision_pct))
         c.comision_min = float(e("COMISION_MIN", c.comision_min))
-        c.intervalo_seg = float(e("INTERVALO_SEG", c.intervalo_seg))
+        c.intervalo_seg = float(e("INTERVALO_SEG") or (300 if c.modo_mercado == "real" else 3))
+        c.auto_inicio = e("AUTO_INICIO", "true").lower() in ("1", "true", "si", "sí", "yes")
+        c.deslizamiento_pct = float(e("DESLIZAMIENTO_PCT", c.deslizamiento_pct))
+        c.perdida_max = float(e("PERDIDA_MAX_PCT", c.perdida_max * 100)) / 100
         c.db_path = e("DB_PATH", c.db_path)
         return c

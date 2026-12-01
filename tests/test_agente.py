@@ -1,13 +1,18 @@
 import os
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
+from zoneinfo import ZoneInfo
 
+from agente import horario
+from agente.broker import BrokerSimulado
 from agente.cartera import Cartera
 from agente.config import Config
 from agente.estrategia import Orden, salidas_obligatorias, validar
 from agente.motor import Motor
-from agente.mercado import Mercado
+from agente.mercado import Mercado, _parsear_yahoo
 from agente.storage import Storage
 
 
@@ -15,6 +20,7 @@ def cfg_test():
     c = Config()
     c.modo_decision = "reglas"
     c.fuente_precios = "sintetico"
+    c.modo_mercado = "replay"
     return c
 
 
@@ -120,6 +126,128 @@ class TestMercado(unittest.TestCase):
             mk.cargar()
         self.assertEqual(mk.fuentes()["AAA"], "sintetico")
         self.assertTrue(mk.avisos)
+
+
+
+def _respuesta_yahoo(precio=100.0, moneda="USD", abierto=True, n=80, tendencia=0.004):
+    """Respuesta de Yahoo falsa: n cierres diarios + precio en vivo y sesión actual."""
+    ahora = int(time.time())
+    periodo = {"start": ahora - 3600, "end": ahora + 3600} if abierto else {"start": ahora - 7200, "end": ahora - 3600}
+    ts = [ahora - (n - i) * 86400 for i in range(n)]
+    # tendencia alcista con altibajos (RSI realista)
+    cierres = [precio * (1 + tendencia * i) * (1 + (0.01 if tendencia else 0) * (-1) ** i) for i in range(n)]
+    return {"chart": {"result": [{
+        "meta": {"currency": moneda, "regularMarketPrice": cierres[-1] * 1.01, "regularMarketTime": ahora - 60,
+                 "currentTradingPeriod": {"regular": periodo}},
+        "timestamp": ts,
+        "indicators": {"quote": [{"close": cierres}]},
+    }]}}
+
+
+def _yahoo_falso(abierto=True):
+    def f(simbolo, rango="1y", timeout=10):
+        if simbolo == "EURUSD=X":
+            return _parsear_yahoo(simbolo, _respuesta_yahoo(1.10, "USD", abierto, tendencia=0))
+        return _parsear_yahoo(simbolo, _respuesta_yahoo(100.0, "EUR" if simbolo.endswith(".MC") else "USD", abierto))
+    return f
+
+
+class TestHorario(unittest.TestCase):
+    def madrid(self, *args):
+        return datetime(*args, tzinfo=ZoneInfo("Europe/Madrid"))
+
+    def test_bolsa_madrid(self):
+        self.assertTrue(horario.abierto_por_horario("SAN.MC", self.madrid(2026, 12, 2, 10, 0)))   # miércoles
+        self.assertFalse(horario.abierto_por_horario("SAN.MC", self.madrid(2026, 12, 2, 18, 0)))
+        self.assertFalse(horario.abierto_por_horario("SAN.MC", self.madrid(2026, 12, 5, 10, 0)))  # sábado
+
+    def test_bolsa_usa_en_hora_espanola(self):
+        self.assertFalse(horario.abierto_por_horario("AAPL", self.madrid(2026, 12, 2, 15, 0)))
+        self.assertTrue(horario.abierto_por_horario("AAPL", self.madrid(2026, 12, 2, 16, 0)))
+        self.assertFalse(horario.abierto_por_horario("AAPL", self.madrid(2026, 12, 2, 22, 30)))
+
+    def test_periodo_de_yahoo_manda(self):
+        ahora = datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc)
+        t = ahora.timestamp()
+        self.assertTrue(horario.abierto("AAPL", (t - 10, t + 10), ahora))
+        self.assertFalse(horario.abierto("AAPL", (t + 10, t + 20), ahora))  # p. ej. festivo
+        self.assertTrue(horario.abierto("BTC-USD", None, ahora))
+
+
+class TestModoReal(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = cfg_test()
+        self.cfg.modo_mercado = "real"
+        self.cfg.fuente_precios = "auto"
+        self.cfg.simbolos = ["AAPL", "SPY", "SAN.MC"]
+        self.cfg.db_path = os.path.join(self.tmp, "t.db")
+
+    def test_parseo_y_conversion_a_eur(self):
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=_yahoo_falso()):
+            mk = Mercado(["AAPL", "SAN.MC"], fuente="auto", modo="real")
+            mk.cargar()
+        vivo_usd = _respuesta_yahoo()["chart"]["result"][0]["meta"]["regularMarketPrice"]
+        eurusd = 1.10 * 1.01  # precio en vivo del tipo de cambio en la respuesta falsa
+        self.assertAlmostEqual(mk.precios()["AAPL"], vivo_usd / eurusd, places=2)
+        self.assertAlmostEqual(mk.precios()["SAN.MC"], vivo_usd, places=2)
+        self.assertTrue(all(mk.abiertos().values()))
+
+    def test_opera_con_mercado_abierto(self):
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=_yahoo_falso(abierto=True)):
+            m = Motor(self.cfg)
+            r = m.ciclo()
+        self.assertTrue(r["ok"])
+        self.assertNotIn("mercado_cerrado", r)
+        self.assertEqual(m.ciclos, 1)
+        self.assertGreater(len(m.storage.operaciones()), 0)  # tendencia alcista: compra
+
+    def test_no_opera_con_mercado_cerrado(self):
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=_yahoo_falso(abierto=False)):
+            m = Motor(self.cfg)
+            r = m.ciclo()
+        self.assertTrue(r["mercado_cerrado"])
+        self.assertEqual(m.ciclos, 0)
+        self.assertEqual(m.storage.operaciones(), [])
+
+    def test_no_opera_con_precios_inventados(self):
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=OSError("sin red")):
+            m = Motor(self.cfg)
+            r = m.ciclo()
+        self.assertTrue(r["mercado_cerrado"])
+        self.assertTrue(any("Modo real" in a for a in m.mercado.avisos))
+
+    def test_cambio_de_modo_empieza_de_cero(self):
+        rep = cfg_test()
+        rep.db_path = self.cfg.db_path
+        m = Motor(rep)
+        for _ in range(40):
+            m.ciclo()
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=_yahoo_falso(abierto=False)):
+            m2 = Motor(self.cfg)
+        self.assertEqual(m2.storage.operaciones(), [])
+        self.assertEqual(m2.cartera.efectivo, self.cfg.capital_inicial)
+
+
+class TestBrokerYFreno(unittest.TestCase):
+    def test_deslizamiento_en_contra(self):
+        b = BrokerSimulado(Cartera(1000), deslizamiento_pct=0.1)
+        op = b.comprar("d", "AAA", 100, 10, "", "t")
+        self.assertAlmostEqual(op.precio, 10.01)
+        op = b.vender("d", "AAA", op.cantidad, 10, "", "t")
+        self.assertAlmostEqual(op.precio, 9.99)
+
+    def test_freno_de_perdidas_bloquea_compras(self):
+        tmp = tempfile.mkdtemp()
+        cfg = cfg_test()
+        cfg.db_path = os.path.join(tmp, "t.db")
+        m = Motor(cfg)
+        m.cartera.efectivo = 700  # -30 % sobre 1000 €
+        self.assertTrue(m.freno_activo())
+        m.reglas.decidir = lambda ctx, c, cfg: ([Orden("SPY", "compra", importe=100, motivo="x")], "")
+        m.ciclo()
+        self.assertEqual(m.storage.operaciones(), [])
+        self.assertIn("freno", " ".join(m.storage.decisiones()[0]["rechazos"]))
 
 
 if __name__ == "__main__":

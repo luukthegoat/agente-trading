@@ -44,3 +44,6 @@ td.motivo { text-align: left; white-space: normal; min-width: 220px; color: var(
 #decisiones .chip { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--borde); margin: 2px 4px 0 0; }
 footer { margin-top: 16px; color: var(--suave); font-size: 12px; text-align: center; }
 @media (max-width: 760px) { .rejilla { grid-template-columns: 1fr; } .grafico { height: 220px; } }
+.estado { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 10px; margin-right: 6px; border: 1px solid var(--borde); }
+.estado.abierto { color: var(--verde); border-color: var(--verde); }
+.estado.cerrado { color: var(--suave); }

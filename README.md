@@ -1,33 +1,38 @@
-# Agente de trading (simulado)
+# Agente de trading (dinero ficticio, precios reales)
 
-Agente de IA que gestiona una cartera **ficticia** de **1000 €** con cotizaciones de bolsa reales
-(Yahoo Finance) y un panel web para ver en directo qué hace y por qué.
+Agente de IA que gestiona una cartera **ficticia** de **1000 €** comprando y vendiendo al
+**precio real del momento** (Yahoo Finance), con un panel web para ver qué hace y por qué.
+Está pensado como paso previo a conectar un broker: la ejecución va en un módulo aparte.
 
-> ⚠️ Todo es simulado (paper trading): no se conecta a ningún broker ni mueve dinero real.
+> ⚠️ El dinero es ficticio: no se conecta a ningún broker ni mueve dinero real.
 > No es asesoramiento financiero.
 
 ## Qué hace
 
-Cada **ciclo** (una sesión de bolsa) el agente:
+Con el piloto automático, cada 5 minutos el agente:
 
-1. **Lee el mercado**: cierres diarios de cada valor, convertidos a euros (EUR/USD real).
-   Si Yahoo no responde, usa series sintéticas y lo avisa en el panel.
-2. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad.
-3. **Decide**:
-   - **Claude** (`claude-opus-5-5`) si hay `ANTHROPIC_API_KEY`: recibe cartera + indicadores y devuelve
-     órdenes en JSON validado por esquema, con su razonamiento en español (cada `CLAUDE_CADA` sesiones).
-   - **Reglas** en el resto de sesiones o sin clave: sigue tendencia y momentum, vende debilidad.
-4. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
-   efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 sesiones sin recomprar
-   tras vender, sin apalancamiento ni cortos.
-5. **Ejecuta** con comisión simulada (0,1 %, mínimo 1 €) y lo guarda todo en SQLite.
-
-Modos de mercado:
+1. **Comprueba qué bolsas están abiertas** (Madrid 9:00–17:30, Nueva York 15:30–22:00, hora
+   española; los festivos los detecta con la sesión que informa Yahoo). Si todo está cerrado, espera.
+2. **Lee el mercado**: precio en vivo y cierres diarios de cada valor, convertidos a euros.
+   En modo real **nunca opera con precios inventados**: si Yahoo no responde, no negocia ese valor.
+3. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad.
+4. **Decide**:
+   - **Claude** (`claude-haiku-5-5` por defecto, ~0,1 céntimos por decisión) si hay
+     `ANTHROPIC_API_KEY`, cada `CLAUDE_CADA` ciclos: devuelve órdenes en JSON validado, con su razonamiento.
+   - **Reglas** en el resto de ciclos o sin clave: sigue tendencia y momentum, vende debilidad.
+5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
+   efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 días sin recomprar
+   tras vender, sin apalancamiento ni cortos, y **freno de pérdidas**: con −25 % sobre el capital
+   inicial solo puede vender.
+6. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
+   comisión (0,1 %, mínimo 1 €). Todo queda en SQLite (`trading.db`).
 
 | `MODO_MERCADO` | Qué hace |
 |---|---|
-| `replay` (defecto) | Recorre el último año sesión a sesión: ves meses de operativa en minutos |
-| `real` | Cada ciclo descarga el último precio (usa velocidad «Tiempo real») |
+| `real` (defecto) | Precio del momento, solo con la bolsa abierta. El servidor debe estar encendido |
+| `replay` | Recorre el último año sesión a sesión, para probar estrategias en minutos |
+
+Cambiar de modo empieza una cartera nueva (no se mezclan operaciones del histórico y reales).
 
 ## Puesta en marcha
 
@@ -35,16 +40,19 @@ Modos de mercado:
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env          # opcional: añade ANTHROPIC_API_KEY para que decida Claude
-uvicorn app.server:app --reload
+python -m uvicorn app.server:app
 ```
 
-Abre <http://localhost:8000> y pulsa **▶ Piloto automático** o **Avanzar 1 sesión**.
+Abre <http://localhost:8000>. El piloto automático arranca solo (`AUTO_INICIO=true`) y el agente
+opera mientras el servidor siga encendido. **Comprobar ahora** fuerza una comprobación.
+
+> En Windows con restricciones de seguridad usa `python -m pip` y `python -m uvicorn`.
 
 Sin interfaz:
 
 ```bash
-python -m agente.main --ciclos 120 --reiniciar          # simula 120 sesiones
-python -m agente.main --ciclos 120 --reiniciar --reglas # sin Claude
+python -m agente.main                                   # una comprobación en modo real
+MODO_MERCADO=replay python -m agente.main --ciclos 120 --reiniciar --reglas   # prueba con histórico
 python -m unittest discover tests -v                    # tests
 ```
 
@@ -65,7 +73,7 @@ python -m unittest discover tests -v                    # tests
 | GET | `/api/historial` | Evolución del valor y de la referencia |
 | GET | `/api/operaciones` | Últimas operaciones |
 | GET | `/api/decisiones` | Razonamientos y rechazos |
-| POST | `/api/ciclo?n=1` | Avanza n sesiones |
+| POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
 | POST | `/api/reiniciar` | Vuelve a 1000 € |
 
@@ -77,6 +85,8 @@ agente/
 ├── mercado.py        # Yahoo Finance / sintético, conversión a EUR, replay
 ├── indicadores.py    # SMA, RSI, momentum, volatilidad
 ├── cartera.py        # efectivo, posiciones fraccionadas, comisiones
+├── horario.py        # bolsas abiertas/cerradas
+├── broker.py         # ejecución de órdenes (hoy: simulado)
 ├── estrategia.py     # reglas + límites de riesgo
 ├── claude_agente.py  # decisor con Claude (salida JSON validada)
 ├── motor.py          # ciclo completo y resumen
@@ -92,3 +102,14 @@ tests/
 
 - `query1.finance.yahoo.com`: cotizaciones reales (sin clave).
 - `api.anthropic.com`: solo si usas Claude; la clave va en `ANTHROPIC_API_KEY`, nunca en el repo.
+
+## Hacia un broker real
+
+El motor solo usa la interfaz `Broker` (`agente/broker.py`: `comprar` y `vender`). El camino previsto:
+
+1. **Ahora**: `BrokerSimulado`, con precios reales y dinero ficticio. Dejarlo funcionando semanas
+   o meses y compararlo con «comprar y mantener» el SPY.
+2. **Cuenta demo de un broker con API**: nueva clase con la misma interfaz que envía las órdenes
+   a la cuenta demo del broker (ejecución real, dinero ficticio).
+3. **Dinero real**, solo si lo anterior lo justifica: poco capital, confirmación manual de cada
+   orden al principio, freno de pérdidas y botón de parada.
