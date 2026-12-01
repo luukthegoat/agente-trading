@@ -11,6 +11,7 @@ import logging
 import math
 import random
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
@@ -36,7 +37,7 @@ class Serie:
     vivo: dict = field(default_factory=dict)   # precio en vivo (en EUR), hora y sesión (solo Yahoo)
 
 
-def _descargar_yahoo(simbolo: str, rango: str = "1y", timeout: float = 10) -> tuple[list[str], list[float], str, dict]:
+def _descargar_yahoo(simbolo: str, rango: str = "1y", timeout: float = 8) -> tuple[list[str], list[float], str, dict]:
     req = urllib.request.Request(URL_YAHOO.format(simbolo=simbolo, rango=rango), headers=CABECERAS)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         datos = json.load(r)
@@ -134,19 +135,32 @@ class Mercado:
         self.avisos.clear()
         fx: dict[str, float] | None = None
         fx_actual: float | None = None
+        descargas: dict[str, object] = {}
         if self.fuente != "sintetico":
-            try:
-                f, v, _, vivo_fx = _descargar_yahoo("EURUSD=X", rango)
+            # Todas las descargas en paralelo: arrancar no debe tardar 10 veces más que una sola
+            def bajar(sim):
+                try:
+                    return _descargar_yahoo(sim, rango)
+                except Exception as e:  # noqa: BLE001
+                    return e
+            with ThreadPoolExecutor(max_workers=10) as ex:
+                descargas = dict(zip(["EURUSD=X", *self.simbolos], ex.map(bajar, ["EURUSD=X", *self.simbolos])))
+            r = descargas["EURUSD=X"]
+            if isinstance(r, Exception):
+                self.avisos.append(f"Sin tipo de cambio EUR/USD ({r.__class__.__name__}); se usa 1,08")
+            else:
+                f, v, _, vivo_fx = r
                 fx = dict(zip(f, v))
                 fx_actual = vivo_fx.get("precio") or v[-1]
-            except Exception as e:  # noqa: BLE001
-                self.avisos.append(f"Sin tipo de cambio EUR/USD ({e.__class__.__name__}); se usa 1,08")
         fallidos = []
         for s in self.simbolos:
             serie = None
             if self.fuente != "sintetico":
                 try:
-                    f, v, moneda, vivo = _descargar_yahoo(s, rango)
+                    r = descargas[s]
+                    if isinstance(r, Exception):
+                        raise r
+                    f, v, moneda, vivo = r
                     if vivo.get("precio"):
                         vivo["precio"] = round(vivo["precio"] / _factor_eur(moneda, fx_actual), 4)
                     serie = Serie(s, f, [round(x, 4) for x in _a_eur(f, v, moneda, fx)], moneda, "yahoo", vivo)
