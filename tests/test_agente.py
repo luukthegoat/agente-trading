@@ -152,6 +152,77 @@ class TestMotor(unittest.TestCase):
         self.assertNotIn(s, m.apertura)
 
 
+class TestMemoriaYComparacion(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = cfg_test()
+        self.cfg.db_path = os.path.join(self.tmp, "t.db")
+        self.cfg.modo_decision = "claude"
+        self.cfg.claude_cada = 1
+
+    def test_claude_recibe_sus_decisiones_anteriores(self):
+        m = Motor(self.cfg)
+        s = m.mercado.simbolos[0]
+        vistos = []
+
+        def decidir(ctx, cartera, cfg):
+            vistos.append(ctx)
+            if len(vistos) == 1:
+                return [Orden(s, "compra", importe=100, motivo="entrada")], "Plan: mantener una semana"
+            return [], "sigo el plan"
+        m.claude = mock.Mock(nombre="claude")
+        m.claude.decidir.side_effect = decidir
+        m.ciclo()
+        m.ciclo()
+        mem = vistos[1]["memoria"]
+        self.assertEqual(mem["tus_decisiones_recientes"][0]["razonamiento"], "Plan: mantener una semana")
+        self.assertEqual(mem["tus_decisiones_recientes"][0]["ejecutadas"], [f"compra {s} 100 €"])
+        self.assertEqual(mem["operaciones_recientes"][0]["simbolo"], s)
+        self.assertIn("dias_en_cartera", vistos[1]["posiciones"][s])
+
+    def test_cartera_paralela_solo_reglas(self):
+        m = Motor(self.cfg)
+        m.claude = mock.Mock(nombre="claude")
+        m.claude.decidir.return_value = ([], "no opero")
+        for _ in range(80):
+            m.ciclo()
+        self.assertEqual(m.storage.operaciones(), [])          # el agente no ha operado
+        self.assertGreater(m.stats_sombra["n"], 0)             # la paralela sí, con reglas
+        self.assertNotEqual(m.sombra.cartera.efectivo, m.cartera.efectivo)
+        c = m.comparacion()
+        self.assertTrue(c["claude_activo"])
+        self.assertEqual(c["agente"]["rentabilidad"], 0)
+        self.assertIsNotNone(c["reglas"]["sharpe"])
+        self.assertEqual(c["reglas"]["operaciones"], m.stats_sombra["n"])
+        # La cartera paralela persiste
+        m2 = Motor(self.cfg, storage=Storage(self.cfg.db_path))
+        self.assertAlmostEqual(m2.sombra.cartera.efectivo, m.sombra.cartera.efectivo)
+        self.assertEqual(m2.stats_sombra, m.stats_sombra)
+
+    def test_base_anterior_crea_paralela_como_copia(self):
+        self.cfg.modo_decision = "reglas"
+        m = Motor(self.cfg)
+        for _ in range(60):
+            m.ciclo()
+        m.storage._x("DELETE FROM estado WHERE clave IN ('sombra','sombra_desde','stats_sombra')")
+        m2 = Motor(self.cfg, storage=Storage(self.cfg.db_path))
+        self.assertAlmostEqual(m2.sombra.cartera.efectivo, m2.cartera.efectivo)
+        self.assertEqual(set(m2.sombra.cartera.posiciones), set(m2.cartera.posiciones))
+        self.assertIsNot(m2.sombra.cartera.posiciones, m2.cartera.posiciones)
+
+    def test_metricas(self):
+        from agente.metricas import metricas
+        serie = [(f"2026-01-{d:02d}", v) for d, v in zip(range(1, 9), [100, 102, 101, 104, 103, 106, 105, 108])]
+        r = metricas(serie)
+        self.assertAlmostEqual(r["rentabilidad"], 0.08)
+        self.assertAlmostEqual(r["max_drawdown"], 101 / 102 - 1, places=4)
+        self.assertGreater(r["sharpe"], 0)
+        self.assertEqual(r["dias"], 8)
+        # Varios valores el mismo día (modo real): cuenta el último del día
+        self.assertEqual(metricas([("2026-01-01 10:00", 100), ("2026-01-01 16:00", 101)])["dias"], 1)
+        self.assertIsNone(metricas([("2026-01-01", 100)])["rentabilidad"])
+
+
 class TestSenalesEstables(unittest.TestCase):
     def test_precio_en_vivo_no_cambia_las_senales(self):
         from agente import indicadores

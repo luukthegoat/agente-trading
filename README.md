@@ -29,8 +29,15 @@ Con el piloto automático, cada 5 minutos el agente:
    tras vender, sin apalancamiento ni cortos, **máx. 4 operaciones al día** (`MAX_OPERACIONES_DIA`),
    **3 días mínimos en cartera** antes de vender salvo stop-loss (`MIN_DIAS_POSICION`), y
    **freno de pérdidas**: con −25 % sobre el capital inicial solo puede vender.
-6. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
+6. **Recuerda**: a Claude se le pasan sus últimas 5 decisiones (lo ejecutado y lo rechazado) y las
+   últimas 10 operaciones, para que siga un plan en vez de empezar de cero en cada turno.
+7. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
    comisión (0,1 %, mínimo 1 €). Todo queda en SQLite (`trading.db`).
+8. **Compara**: en paralelo lleva una segunda cartera que parte del mismo punto y con los mismos
+   precios y límites, pero que **solo sigue las reglas**. El panel muestra para el agente, esa cartera
+   y el SPY la rentabilidad, la caída máxima, la volatilidad, el Sharpe, las operaciones y las
+   comisiones. Es la forma de saber si Claude compensa lo que cuesta. Para medirlo desde cero,
+   pulsa **Reiniciar** al conectar Claude.
 
 | `MODO_MERCADO` | Qué hace |
 |---|---|
@@ -78,6 +85,7 @@ python -m unittest discover tests -v                    # tests
 
 - Valor de la cartera, rentabilidad, efectivo y máxima caída.
 - Comparación con «comprar y mantener» el S&P 500 (SPY) con los mismos 1000 €.
+- **¿Aporta algo Claude?**: el agente frente a la cartera paralela de solo reglas y al SPY.
 - Posiciones abiertas con P&L y reparto de la cartera.
 - **Razonamiento del agente** en cada decisión, incluidas las órdenes bloqueadas por riesgo.
 - Tabla de mercado con indicadores y la fuente de cada precio (real o sintético).

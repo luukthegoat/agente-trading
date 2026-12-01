@@ -1,4 +1,9 @@
-"""Motor del agente: un ciclo = leer mercado → decidir → validar riesgo → ejecutar → registrar."""
+"""Motor del agente: un ciclo = leer mercado → decidir → validar riesgo → ejecutar → registrar.
+
+Hay dos cuentas con los mismos precios:
+- la principal, la del agente (decide Claude si está conectado; si no, las reglas);
+- una cartera paralela que solo sigue las reglas, para medir si Claude aporta algo.
+"""
 from __future__ import annotations
 
 import logging
@@ -8,19 +13,49 @@ from datetime import date
 
 from . import indicadores
 from .broker import Broker, BrokerSimulado
-from .cartera import Cartera
+from .cartera import Cartera, Operacion
 from .config import Config
 from .estrategia import EstrategiaReglas, Orden, salidas_obligatorias, validar
 from .mercado import Mercado
+from .metricas import metricas
 from .storage import Storage
 
 log = logging.getLogger(__name__)
 REFERENCIA = "SPY"       # índice para comparar ("comprar y mantener")
 ENFRIAMIENTO_DIAS = 10   # días sin recomprar un valor tras venderlo entero
+MEMORIA_DECISIONES = 5   # decisiones anteriores de Claude que se le recuerdan
+MEMORIA_OPERACIONES = 10
 
 
 def _dias_entre(a: str, b: str) -> int:
     return abs((date.fromisoformat(b) - date.fromisoformat(a)).days)
+
+
+class Cuenta:
+    """Una cartera con su broker y el estado que necesitan los límites de riesgo."""
+
+    def __init__(self, broker: Broker):
+        self.broker = broker
+        self.ultima_venta: dict[str, str] = {}   # símbolo -> día de la última venta total
+        self.apertura: dict[str, str] = {}       # símbolo -> día en que se abrió la posición
+        self.ops_dia: dict = {}                  # {"dia": AAAA-MM-DD, "n": operaciones del decisor ese día}
+
+    @property
+    def cartera(self) -> Cartera:
+        return self.broker.cartera
+
+    def a_dict(self) -> dict:
+        return {"cartera": self.cartera.a_dict(), "ultima_venta": self.ultima_venta,
+                "apertura": self.apertura, "ops_dia": self.ops_dia}
+
+    def cargar(self, d: dict) -> None:
+        self.cartera.cargar_dict(d["cartera"])
+        self.ultima_venta = dict(d.get("ultima_venta") or {})
+        self.apertura = dict(d.get("apertura") or {})
+        self.ops_dia = dict(d.get("ops_dia") or {})
+
+    def vaciar(self, capital: float) -> None:
+        self.cargar({"cartera": {"efectivo": capital, "posiciones": {}}})
 
 
 class Motor:
@@ -30,22 +65,39 @@ class Motor:
         self.lock = threading.RLock()
         self.mercado = mercado or Mercado(cfg.simbolos, cfg.fuente_precios, cfg.modo_mercado)
         self.storage = storage or Storage(cfg.db_path)
-        self.broker = broker or BrokerSimulado(Cartera(cfg.capital_inicial, cfg.comision_pct, cfg.comision_min),
-                                               cfg.deslizamiento_pct)
+        self.principal = Cuenta(broker or self._broker_simulado())
+        self.sombra = Cuenta(self._broker_simulado())   # cartera paralela: solo reglas
         self.reglas = EstrategiaReglas()
+        self.reglas_sombra = EstrategiaReglas()
         self.claude = None
         self.error_claude: str | None = None
         self.ciclos = 0                          # ciclos con algún mercado abierto
-        self.ultima_venta: dict[str, str] = {}   # símbolo -> día de la última venta total
         self.ultimo_ciclo: str | None = None     # hora del último intento (abierto o no)
-        self.apertura: dict[str, str] = {}       # símbolo -> día en que se abrió la posición
-        self.ops_dia: dict = {}                  # {"dia": AAAA-MM-DD, "n": operaciones del decisor ese día}
+        self.sombra_desde: str | None = None     # desde cuándo existe la cartera paralela
+        self.stats_sombra: dict = {}
         self.mercado.cargar()
         self._restaurar()
 
+    def _broker_simulado(self) -> BrokerSimulado:
+        c = self.cfg
+        return BrokerSimulado(Cartera(c.capital_inicial, c.comision_pct, c.comision_min), c.deslizamiento_pct)
+
+    # La cuenta principal, con los nombres de siempre
+    @property
+    def broker(self) -> Broker:
+        return self.principal.broker
+
     @property
     def cartera(self) -> Cartera:
-        return self.broker.cartera
+        return self.principal.cartera
+
+    @property
+    def apertura(self) -> dict[str, str]:
+        return self.principal.apertura
+
+    @property
+    def ultima_venta(self) -> dict[str, str]:
+        return self.principal.ultima_venta
 
     # --------------------------------------------------------------- estado
     def _restaurar(self) -> None:
@@ -57,39 +109,57 @@ class Motor:
                         modo_guardado, self.cfg.modo_mercado)
             self.storage.borrar_todo()
             guardada = None
-        if guardada:
-            self.cartera.cargar_dict(guardada)
-            self.mercado.restaurar(self.storage.get_estado("mercado", {}))
-            self.ciclos = self.storage.get_estado("ciclos", 0)
-            self.ultima_venta = self.storage.get_estado("ultima_venta", {}) or {}
-            self.apertura = self.storage.get_estado("apertura", {}) or {}
-            self.ops_dia = self.storage.get_estado("ops_dia", {}) or {}
-            self._ref_inicio = self.storage.get_estado("ref_inicio")
-        else:
+        if not guardada:
             self._ref_inicio = None
+            self._iniciar_sombra()
+            self._registrar_valor()
+            self._guardar()
+            return
+        self.principal.cargar({"cartera": guardada,
+                               "ultima_venta": self.storage.get_estado("ultima_venta", {}),
+                               "apertura": self.storage.get_estado("apertura", {}),
+                               "ops_dia": self.storage.get_estado("ops_dia", {})})
+        self.mercado.restaurar(self.storage.get_estado("mercado", {}))
+        self.ciclos = self.storage.get_estado("ciclos", 0)
+        self._ref_inicio = self.storage.get_estado("ref_inicio")
+        sombra = self.storage.get_estado("sombra")
+        if sombra:
+            self.sombra.cargar(sombra)
+            self.sombra_desde = self.storage.get_estado("sombra_desde")
+            self.stats_sombra = self.storage.get_estado("stats_sombra", {}) or {}
+        else:
+            # Base de datos anterior: la cartera paralela arranca como copia de la actual
+            self._iniciar_sombra()
             self._registrar_valor()
             self._guardar()
 
+    def _iniciar_sombra(self) -> None:
+        self.sombra.cargar(self.principal.a_dict())
+        self.sombra_desde = self.mercado.fecha
+        self.stats_sombra = {"n": 0, "comisiones": 0.0, "cerradas": 0, "ganadoras": 0}
+
     def _guardar(self) -> None:
-        self.storage.set_estado("cartera", self.cartera.a_dict())
+        p = self.principal
+        self.storage.set_estado("cartera", p.cartera.a_dict())
+        self.storage.set_estado("ultima_venta", p.ultima_venta)
+        self.storage.set_estado("apertura", p.apertura)
+        self.storage.set_estado("ops_dia", p.ops_dia)
+        self.storage.set_estado("sombra", self.sombra.a_dict())
+        self.storage.set_estado("sombra_desde", self.sombra_desde)
+        self.storage.set_estado("stats_sombra", self.stats_sombra)
         self.storage.set_estado("mercado", self.mercado.estado())
         self.storage.set_estado("ciclos", self.ciclos)
-        self.storage.set_estado("ultima_venta", self.ultima_venta)
-        self.storage.set_estado("apertura", self.apertura)
-        self.storage.set_estado("ops_dia", self.ops_dia)
         self.storage.set_estado("ref_inicio", self._ref_inicio)
         self.storage.set_estado("modo_mercado", self.cfg.modo_mercado)
 
     def reiniciar(self) -> None:
         with self.lock:
             self.storage.borrar_todo()
-            self.cartera.cargar_dict({"efectivo": self.cfg.capital_inicial, "posiciones": {}})
+            self.principal.vaciar(self.cfg.capital_inicial)
             self.ciclos = 0
-            self.ultima_venta = {}
-            self.apertura = {}
-            self.ops_dia = {}
             self.mercado.cargar()
             self._ref_inicio = None
+            self._iniciar_sombra()
             self._registrar_valor()
             self._guardar()
 
@@ -106,12 +176,14 @@ class Motor:
         precios = self.mercado.precios()
         self.storage.guardar_historial(
             self.mercado.fecha, round(self.cartera.valor_total(precios), 2), round(self.cartera.efectivo, 2),
-            round(self.cartera.valor_posiciones(precios), 2), self._referencia(precios))
+            round(self.cartera.valor_posiciones(precios), 2), self._referencia(precios),
+            round(self.sombra.cartera.valor_total(precios), 2))
 
-    def freno_activo(self, precios: dict[str, float] | None = None) -> bool:
+    def freno_activo(self, precios: dict[str, float] | None = None, cuenta: Cuenta | None = None) -> bool:
         """Si la cartera ha perdido más de PERDIDA_MAX_PCT, el agente deja de comprar (solo puede vender)."""
         precios = precios or self.mercado.precios()
-        return self.cartera.valor_total(precios) < self.cfg.capital_inicial * (1 - self.cfg.perdida_max)
+        cartera = (cuenta or self.principal).cartera
+        return cartera.valor_total(precios) < self.cfg.capital_inicial * (1 - self.cfg.perdida_max)
 
     def indicadores(self, simbolo: str) -> dict:
         """En real, las señales salen de los cierres de días anteriores y el precio en vivo solo
@@ -122,11 +194,11 @@ class Motor:
                 return indicadores.resumen(h[:-1], vivo=h[-1])
         return indicadores.resumen(self.mercado.historia(simbolo, 60))
 
-    def _ops_hoy(self) -> int:
-        return self.ops_dia["n"] if self.ops_dia.get("dia") == self.mercado.dia else 0
+    def _ops_hoy(self, cuenta: Cuenta) -> int:
+        return cuenta.ops_dia["n"] if cuenta.ops_dia.get("dia") == self.mercado.dia else 0
 
-    def _dias_en_cartera(self, simbolo: str) -> int | None:
-        d = self.apertura.get(simbolo)
+    def _dias_en_cartera(self, cuenta: Cuenta, simbolo: str) -> int | None:
+        d = cuenta.apertura.get(simbolo)
         return _dias_entre(d, self.mercado.dia) if d else None
 
     def _turno_claude(self) -> bool:
@@ -149,34 +221,126 @@ class Motor:
                 return None
         return self.claude
 
-    def contexto(self, abiertos: dict[str, bool] | None = None) -> dict:
+    def contexto(self, abiertos: dict[str, bool] | None = None, cuenta: Cuenta | None = None,
+                 ind: dict[str, dict] | None = None) -> dict:
+        cuenta = cuenta or self.principal
+        cartera = cuenta.cartera
         precios = self.mercado.precios()
-        total = self.cartera.valor_total(precios)
         abiertos = abiertos or {s: True for s in self.mercado.simbolos}
         hoy = self.mercado.dia
+        if ind is None:
+            ind = {s: self.indicadores(s) for s in self.mercado.simbolos if abiertos.get(s)}
         return {
             "fecha": self.mercado.fecha,
-            "valor_total": round(total, 2),
-            "efectivo": round(self.cartera.efectivo, 2),
+            "valor_total": round(cartera.valor_total(precios), 2),
+            "efectivo": round(cartera.efectivo, 2),
             "capital_inicial": self.cfg.capital_inicial,
             "posiciones": {
                 s: {"cantidad": round(p.cantidad, 4), "coste_medio": round(p.coste_medio, 4),
                     "valor": round(p.cantidad * precios[s], 2),
-                    "rentabilidad": round(precios[s] / p.coste_medio - 1, 4)}
-                for s, p in self.cartera.posiciones.items()},
-            "en_enfriamiento": sorted(s for s, d in self.ultima_venta.items()
+                    "rentabilidad": round(precios[s] / p.coste_medio - 1, 4),
+                    "dias_en_cartera": self._dias_en_cartera(cuenta, s)}
+                for s, p in cartera.posiciones.items()},
+            "en_enfriamiento": sorted(s for s, d in cuenta.ultima_venta.items()
                                       if _dias_entre(d, hoy) < ENFRIAMIENTO_DIAS),
             "mercado_cerrado": sorted(s for s, ok in abiertos.items() if not ok),
-            "solo_ventas": self.freno_activo(precios),
-            "operaciones_hoy": self._ops_hoy(),
+            "solo_ventas": self.freno_activo(precios, cuenta),
+            "operaciones_hoy": self._ops_hoy(cuenta),
             "max_operaciones_dia": self.cfg.max_ops_dia,
-            "sin_vender_aun": sorted(s for s in self.cartera.posiciones
-                                     if s in self.apertura
-                                     and self._dias_en_cartera(s) < self.cfg.min_dias_posicion),
-            "indicadores": {s: self.indicadores(s) for s in self.mercado.simbolos if abiertos.get(s)},
+            "sin_vender_aun": sorted(s for s in cartera.posiciones
+                                     if s in cuenta.apertura
+                                     and self._dias_en_cartera(cuenta, s) < self.cfg.min_dias_posicion),
+            "indicadores": ind,
         }
 
+    def memoria(self) -> dict:
+        """Lo que Claude decidió y lo que pasó en la cartera hace poco, para que siga un plan coherente."""
+        decisiones = []
+        for d in reversed(self.storage.decisiones(MEMORIA_DECISIONES, decisor="claude")):
+            decisiones.append({
+                "fecha": d["fecha"],
+                "razonamiento": d["razonamiento"][:600],
+                "ejecutadas": [f"{o['accion']} {o['simbolo']} "
+                               + (f"{o['importe']:.0f} €" if o["accion"] == "compra" else f"{o['fraccion']:.0%}")
+                               for o in d["ordenes"]],
+                "rechazadas": d["rechazos"][:5],
+            })
+        operaciones = [{"fecha": o["fecha"], "simbolo": o["simbolo"], "accion": o["accion"],
+                        "importe": round(o["importe"], 2), "precio": round(o["precio"], 2),
+                        "pnl": o["pnl"], "decidio": o["decisor"], "motivo": (o["motivo"] or "")[:150]}
+                       for o in reversed(self.storage.operaciones(MEMORIA_OPERACIONES))]
+        return {"tus_decisiones_recientes": decisiones, "operaciones_recientes": operaciones}
+
     # ---------------------------------------------------------------- ciclo
+    def _operar(self, cuenta: Cuenta, propuestas: list[Orden], nombre_decisor: str,
+                ctx: dict, precios: dict[str, float], abiertos: dict[str, bool]) -> tuple[list, list, list[Operacion]]:
+        """Añade stop-loss/take-profit, aplica límites y ejecuta. Devuelve (ejecutadas, rechazos, operaciones)."""
+        cfg, fecha, dia = self.cfg, self.mercado.fecha, self.mercado.dia
+        forzadas = [o for o in salidas_obligatorias(cuenta.cartera, precios, cfg) if abiertos[o.simbolo]]
+        rechazos = []
+        ya = {o.simbolo for o in forzadas}
+        ordenes = list(forzadas)
+        cupo = max(0, cfg.max_ops_dia - self._ops_hoy(cuenta))
+        # Ventas primero: si no caben todas, mejor reducir riesgo que añadirlo
+        for o in sorted(propuestas, key=lambda o: o.accion != "venta"):
+            if o.accion == "venta" and o.simbolo in ya:
+                continue
+            dias = self._dias_en_cartera(cuenta, o.simbolo)
+            if not abiertos.get(o.simbolo, False):
+                rechazos.append(f"{o.simbolo}: mercado cerrado")
+            elif o.accion == "compra" and ctx["solo_ventas"]:
+                rechazos.append(f"{o.simbolo}: freno de pérdidas activo, no se abren compras")
+            elif o.accion == "venta" and dias is not None and dias < cfg.min_dias_posicion:
+                rechazos.append(f"{o.simbolo}: en cartera desde hace {dias} día(s); mínimo "
+                                f"{cfg.min_dias_posicion} antes de vender (el stop-loss sí actúa)")
+            elif cupo <= 0:
+                rechazos.append(f"{o.simbolo}: límite de {cfg.max_ops_dia} operaciones al día alcanzado")
+            else:
+                cupo -= 1
+                ordenes.append(o)
+        validas, rechazos_riesgo = validar(ordenes, cuenta.cartera, precios, cfg)
+        rechazos += rechazos_riesgo
+
+        ejecutadas, operaciones = [], []
+        for o in validas:
+            nombre = "riesgo" if o in forzadas else nombre_decisor
+            try:
+                if o.accion == "compra":
+                    op = cuenta.broker.comprar(fecha, o.simbolo, o.importe, precios[o.simbolo], o.motivo, nombre)
+                else:
+                    cant = cuenta.cartera.posiciones[o.simbolo].cantidad * o.fraccion
+                    op = cuenta.broker.vender(fecha, o.simbolo, cant, precios[o.simbolo], o.motivo, nombre)
+            except (ValueError, KeyError) as e:
+                rechazos.append(f"{o.simbolo}: {e}")
+                continue
+            if op.accion == "venta" and o.simbolo not in cuenta.cartera.posiciones:
+                cuenta.ultima_venta[o.simbolo] = dia
+                cuenta.apertura.pop(o.simbolo, None)
+            elif op.accion == "compra":
+                cuenta.apertura.setdefault(o.simbolo, dia)
+            if nombre != "riesgo":
+                cuenta.ops_dia = {"dia": dia, "n": self._ops_hoy(cuenta) + 1}
+            ejecutadas.append(asdict(o))
+            operaciones.append(op)
+        return ejecutadas, rechazos, operaciones
+
+    def _ciclo_sombra(self, ind: dict, precios: dict[str, float], abiertos: dict[str, bool]) -> None:
+        """La cartera paralela decide siempre con reglas, con los mismos precios y límites."""
+        ctx = self.contexto(abiertos, self.sombra, ind)
+        try:
+            propuestas, _ = self.reglas_sombra.decidir(ctx, self.sombra.cartera, self.cfg)
+        except Exception:  # noqa: BLE001 - la comparación nunca debe parar al agente
+            log.exception("Fallo en la cartera paralela")
+            return
+        _, _, ops = self._operar(self.sombra, propuestas, "reglas", ctx, precios, abiertos)
+        s = self.stats_sombra
+        for op in ops:
+            s["n"] = s.get("n", 0) + 1
+            s["comisiones"] = round(s.get("comisiones", 0) + op.comision, 2)
+            if op.pnl is not None:
+                s["cerradas"] = s.get("cerradas", 0) + 1
+                s["ganadoras"] = s.get("ganadoras", 0) + (op.pnl > 0)
+
     def ciclo(self) -> dict:
         with self.lock:
             if not self.mercado.avanzar():
@@ -189,13 +353,15 @@ class Motor:
             self.ciclos += 1
             precios = self.mercado.precios()
             fecha = self.mercado.fecha
-            ctx = self.contexto(abiertos)
+            ind = {s: self.indicadores(s) for s in self.mercado.simbolos if abiertos.get(s)}
+            ctx = self.contexto(abiertos, self.principal, ind)
 
-            forzadas = [o for o in salidas_obligatorias(self.cartera, precios, self.cfg) if abiertos[o.simbolo]]
             decisor = self._decisor()
             turno_claude = self._turno_claude()
             propuestas, razonamiento = [], ""
             if decisor is not None:
+                if decisor is self.claude:
+                    ctx["memoria"] = self.memoria()
                 try:
                     propuestas, razonamiento = decisor.decidir(ctx, self.cartera, self.cfg)
                     if decisor is self.claude:
@@ -210,61 +376,37 @@ class Motor:
                 razonamiento = f"Claude no disponible: este turno no se opera. {self.error_claude or ''}".strip()
             nombre_decisor = decisor.nombre if decisor is not None else ("claude" if turno_claude else "riesgo")
 
-            rechazos = []
-            ya = {o.simbolo for o in forzadas}
-            ordenes = list(forzadas)
-            cupo = max(0, self.cfg.max_ops_dia - self._ops_hoy())
-            # Ventas primero: si no caben todas, mejor reducir riesgo que añadirlo
-            for o in sorted(propuestas, key=lambda o: o.accion != "venta"):
-                if o.accion == "venta" and o.simbolo in ya:
-                    continue
-                dias = self._dias_en_cartera(o.simbolo)
-                if not abiertos.get(o.simbolo, False):
-                    rechazos.append(f"{o.simbolo}: mercado cerrado")
-                elif o.accion == "compra" and ctx["solo_ventas"]:
-                    rechazos.append(f"{o.simbolo}: freno de pérdidas activo, no se abren compras")
-                elif o.accion == "venta" and dias is not None and dias < self.cfg.min_dias_posicion:
-                    rechazos.append(f"{o.simbolo}: en cartera desde hace {dias} día(s); mínimo "
-                                    f"{self.cfg.min_dias_posicion} antes de vender (el stop-loss sí actúa)")
-                elif cupo <= 0:
-                    rechazos.append(f"{o.simbolo}: límite de {self.cfg.max_ops_dia} operaciones al día alcanzado")
-                else:
-                    cupo -= 1
-                    ordenes.append(o)
-            validas, rechazos_riesgo = validar(ordenes, self.cartera, precios, self.cfg)
-            rechazos += rechazos_riesgo
-
-            ejecutadas = []
-            for o in validas:
-                nombre = "riesgo" if o in forzadas else nombre_decisor
-                try:
-                    if o.accion == "compra":
-                        op = self.broker.comprar(fecha, o.simbolo, o.importe, precios[o.simbolo], o.motivo, nombre)
-                    else:
-                        cant = self.cartera.posiciones[o.simbolo].cantidad * o.fraccion
-                        op = self.broker.vender(fecha, o.simbolo, cant, precios[o.simbolo], o.motivo, nombre)
-                except (ValueError, KeyError) as e:
-                    rechazos.append(f"{o.simbolo}: {e}")
-                    continue
+            ejecutadas, rechazos, ops = self._operar(self.principal, propuestas, nombre_decisor, ctx, precios, abiertos)
+            for op in ops:
                 self.storage.guardar_operacion(op)
-                if op.accion == "venta" and o.simbolo not in self.cartera.posiciones:
-                    self.ultima_venta[o.simbolo] = self.mercado.dia
-                    self.apertura.pop(o.simbolo, None)
-                elif op.accion == "compra":
-                    self.apertura.setdefault(o.simbolo, self.mercado.dia)
-                if nombre != "riesgo":
-                    self.ops_dia = {"dia": self.mercado.dia, "n": self._ops_hoy() + 1}
-                ejecutadas.append(asdict(o))
-
             if ejecutadas or rechazos or turno_claude or (decisor is self.reglas and self.ciclos % 10 == 0):
                 self.storage.guardar_decision(fecha, nombre_decisor,
                                               razonamiento or "Sin turno del decisor: solo límites de riesgo.",
                                               ejecutadas, rechazos)
+            self._ciclo_sombra(ind, precios, abiertos)
             self._registrar_valor()
             self._guardar()
             return {"ok": True, "fecha": fecha, "operaciones": len(ejecutadas)}
 
     # ---------------------------------------------------------------- vista
+    def comparacion(self, hist: list[dict] | None = None) -> dict:
+        """Agente frente a la cartera paralela de solo reglas y al SPY, desde que existe la paralela."""
+        hist = hist if hist is not None else self.storage.historial()
+        filas = [h for h in hist if h.get("valor_reglas") is not None]
+        desde = filas[0]["fecha"] if filas else self.sombra_desde
+        ops = self.storage.resumen_operaciones(desde)
+        s = self.stats_sombra
+        return {
+            "desde": desde,
+            "claude_activo": self.cfg.usa_claude,
+            "agente": {**metricas([(h["fecha"], h["valor"]) for h in filas]),
+                       "operaciones": ops["n"], "comisiones": round(ops["comisiones"], 2)},
+            "reglas": {**metricas([(h["fecha"], h["valor_reglas"]) for h in filas]),
+                       "operaciones": s.get("n", 0), "comisiones": round(s.get("comisiones", 0), 2)},
+            "spy": {**metricas([(h["fecha"], h["referencia"]) for h in filas]),
+                    "operaciones": None, "comisiones": None},
+        }
+
     def resumen(self) -> dict:
         with self.lock:
             precios = self.mercado.precios()
@@ -295,6 +437,7 @@ class Motor:
                 "referencia": hist[-1]["referencia"] if hist else None,
                 "max_drawdown": round(max_dd, 4),
                 "operaciones": self.storage.resumen_operaciones(),
+                "comparacion": self.comparacion(hist),
                 "posiciones": [
                     {"simbolo": s, "cantidad": round(p.cantidad, 4), "coste_medio": round(p.coste_medio, 2),
                      "precio": round(precios[s], 2), "valor": round(p.cantidad * precios[s], 2),
@@ -319,4 +462,4 @@ class Motor:
             }
 
 
-__all__ = ["Motor", "Orden"]
+__all__ = ["Motor", "Orden", "Cuenta"]

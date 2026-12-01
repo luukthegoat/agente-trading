@@ -98,6 +98,27 @@ function pintarKPIs(e) {
   $("#btn-auto").textContent = auto ? "⏸ Pausar" : "▶ Piloto automático";
 }
 
+function pintarComparacion(e) {
+  const c = e.comparacion;
+  if (!c) return;
+  const filas = [
+    [c.claude_activo ? "🧠 Agente (Claude)" : "📐 Agente (reglas)", c.agente],
+    ["📐 Solo reglas", c.reglas],
+    ["📈 Comprar y mantener SPY", c.spy],
+  ];
+  const sharpe = (v) => v == null ? "–" : v.toFixed(2).replace(".", ",");
+  $("#t-comp tbody").innerHTML = filas.map(([n, m]) => `<tr><td>${n}</td>
+    <td class="${signo(m.rentabilidad)}">${pct(m.rentabilidad)}</td><td class="neg">${pct(m.max_drawdown)}</td>
+    <td>${m.volatilidad == null ? "–" : pct(m.volatilidad).replace("+", "")}</td><td>${sharpe(m.sharpe)}</td>
+    <td>${m.operaciones ?? "–"}</td><td>${m.comisiones == null ? "–" : eur(m.comisiones)}</td></tr>`).join("");
+  const dias = c.agente.dias;
+  $("#comp-nota").textContent = (c.claude_activo
+      ? "Misma cartera de partida y mismos precios; la única diferencia es quién decide."
+      : "Sin Claude conectado, las dos carteras siguen las mismas reglas y deberían coincidir.")
+    + ` Desde ${c.desde ?? "–"} (${dias} día${dias === 1 ? "" : "s"}).`
+    + (dias < 5 ? " Sharpe y volatilidad aparecen con 5 días de datos; para sacar conclusiones hacen falta semanas." : "");
+}
+
 function pintarPosiciones(e) {
   $("#t-pos tbody").innerHTML = e.posiciones.length ? e.posiciones.map((p) => `
     <tr><td>${esc(p.simbolo)}</td><td>${num(p.cantidad, 4)}</td><td>${num(p.coste_medio)}</td><td>${num(p.precio)}</td>
@@ -133,6 +154,7 @@ async function pintarGrafico() {
   const etiquetas = h.map((x) => x.fecha);
   const series = [
     { label: "Agente", data: h.map((x) => x.valor), borderColor: css("--acento"), backgroundColor: "transparent", borderWidth: 2, pointRadius: 0, tension: 0.15 },
+    { label: "Solo reglas (paralela)", data: h.map((x) => x.valor_reglas), borderColor: "#d08a1e", borderWidth: 1.5, pointRadius: 0, tension: 0.15, spanGaps: true },
     { label: "Comprar y mantener SPY", data: h.map((x) => x.referencia), borderColor: "#9aa4b2", borderDash: [5, 4], borderWidth: 1.5, pointRadius: 0 },
     { label: "Capital inicial", data: h.map(() => h[0]?.valor), borderColor: css("--borde"), borderWidth: 1, pointRadius: 0 },
   ];
@@ -178,7 +200,7 @@ async function pintarOperaciones() {
 async function refrescar() {
   try {
     const e = await api("/api/estado");
-    pintarKPIs(e); pintarPosiciones(e); pintarMercado(e);
+    pintarKPIs(e); pintarComparacion(e); pintarPosiciones(e); pintarMercado(e);
     await Promise.all([pintarGrafico(), pintarDecisiones(), pintarOperaciones()]);
   } catch (err) {
     $("#avisos").innerHTML = `<div>No se pudo conectar con el servidor: ${esc(err.message)}</div>`;

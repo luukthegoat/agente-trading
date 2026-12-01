@@ -37,6 +37,11 @@ Reglas que el sistema aplicará de todos modos (no hace falta que las repitas):
 - Los valores de "sin_vender_aun" se compraron hace muy poco: no se pueden vender todavía
   (el stop-loss sí actúa). Compra solo lo que estés dispuesto a mantener varios días.
 
+En "memoria" tienes tus últimas decisiones (con lo que se ejecutó y lo que se rechazó) y las
+últimas operaciones de la cartera, incluidas las del stop-loss y la toma de beneficios ("riesgo").
+Sigue un plan coherente: no deshagas una decisión reciente salvo que haya cambiado algo
+relevante, y si cambias de opinión, di por qué. Cada posición indica "dias_en_cartera".
+
 Responde solo con el JSON pedido. En "razonamiento" explica en 2-4 frases, en español,
 por qué decides lo que decides. Si no ves oportunidades claras, no operes."""
 

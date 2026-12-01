@@ -56,3 +56,4 @@ dialog input { width: 100%; font: inherit; padding: 8px; border-radius: 6px; bor
 .dlg-botones { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .meta { font-size: 12px; }
 #btn-claude.conectado { color: var(--verde); border-color: var(--verde); }
+.nota { color: var(--suave); margin: 8px 0 0; }
