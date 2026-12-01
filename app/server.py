@@ -1,0 +1,106 @@
+"""Servidor web: API JSON + panel de control. Ejecuta: uvicorn app.server:app"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from agente.config import Config
+from agente.motor import Motor
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+ESTATICOS = Path(__file__).parent / "static"
+
+
+class Piloto:
+    """Bucle en segundo plano que ejecuta ciclos mientras el piloto automático está activo."""
+
+    def __init__(self, motor: Motor):
+        self.motor = motor
+        self.activo = False
+        self.velocidad = motor.cfg.intervalo_seg
+        self.tarea: asyncio.Task | None = None
+
+    async def bucle(self) -> None:
+        while True:
+            if self.activo:
+                r = await asyncio.to_thread(self.motor.ciclo)
+                if not r["ok"]:
+                    self.activo = False
+            await asyncio.sleep(self.velocidad if self.activo else 0.5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    motor = await asyncio.to_thread(Motor, Config.desde_entorno())
+    app.state.piloto = Piloto(motor)
+    app.state.piloto.tarea = asyncio.create_task(app.state.piloto.bucle())
+    yield
+    app.state.piloto.tarea.cancel()
+
+
+app = FastAPI(title="Agente de trading simulado", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=ESTATICOS), name="static")
+
+
+def _piloto() -> Piloto:
+    return app.state.piloto
+
+
+@app.get("/")
+def inicio():
+    return FileResponse(ESTATICOS / "index.html")
+
+
+@app.get("/api/estado")
+def estado():
+    p = _piloto()
+    return {**p.motor.resumen(), "auto": p.activo, "velocidad": p.velocidad}
+
+
+@app.get("/api/historial")
+def historial():
+    return _piloto().motor.storage.historial()
+
+
+@app.get("/api/operaciones")
+def operaciones(limite: int = 100):
+    return _piloto().motor.storage.operaciones(limite)
+
+
+@app.get("/api/decisiones")
+def decisiones(limite: int = 30):
+    return _piloto().motor.storage.decisiones(limite)
+
+
+@app.post("/api/ciclo")
+async def ciclo(n: int = 1):
+    motor = _piloto().motor
+    r = {"ok": True}
+    for _ in range(max(1, min(n, 250))):
+        r = await asyncio.to_thread(motor.ciclo)
+        if not r["ok"]:
+            break
+    return r
+
+
+@app.post("/api/auto")
+def auto(activo: bool, velocidad: float | None = None):
+    p = _piloto()
+    p.activo = activo
+    if velocidad:
+        p.velocidad = max(0.2, min(velocidad, 3600))
+    return {"auto": p.activo, "velocidad": p.velocidad}
+
+
+@app.post("/api/reiniciar")
+async def reiniciar():
+    p = _piloto()
+    p.activo = False
+    await asyncio.to_thread(p.motor.reiniciar)
+    return {"ok": True}

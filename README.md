@@ -1,127 +1,94 @@
-# Agente de triaje de solicitudes
+# Agente de trading (simulado)
 
-Agente que automatiza un proceso habitual en una pyme: recibir consultas de clientes (correo o formulario), clasificarlas con un LLM, guardarlas y avisar por Telegram con un **borrador de respuesta que una persona debe aprobar**. El agente no envía nada al cliente por su cuenta.
+Agente de IA que gestiona una cartera **ficticia** de **1000 €** con cotizaciones de bolsa reales
+(Yahoo Finance) y un panel web para ver en directo qué hace y por qué.
+
+> ⚠️ Todo es simulado (paper trading): no se conecta a ningún broker ni mueve dinero real.
+> No es asesoramiento financiero.
 
 ## Qué hace
 
-1. **Ingesta**: lee solicitudes de un archivo JSON de ejemplos o de un buzón IMAP (correos no leídos).
-2. **Clasificación**: un LLM devuelve un JSON con categoría (`presupuesto`, `soporte`, `factura`, `otro`, `spam`), urgencia, nombre, empresa, resumen y borrador de respuesta.
-3. **Validación**: la salida del modelo se trata como dato no fiable; se valida antes de guardarla y se reintenta una vez si el JSON es inválido.
-4. **Persistencia**: SQLite, con un estado por solicitud (`pendiente`, `aprobada`, `descartada`).
-5. **Aviso**: Telegram, o consola si no hay credenciales.
+Cada **ciclo** (una sesión de bolsa) el agente:
 
-Además incluye un clasificador heurístico (por palabras clave) para probar sin API y como línea base de comparación.
+1. **Lee el mercado**: cierres diarios de cada valor, convertidos a euros (EUR/USD real).
+   Si Yahoo no responde, usa series sintéticas y lo avisa en el panel.
+2. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad.
+3. **Decide**:
+   - **Claude** (`claude-opus-5-5`) si hay `ANTHROPIC_API_KEY`: recibe cartera + indicadores y devuelve
+     órdenes en JSON validado por esquema, con su razonamiento en español (cada `CLAUDE_CADA` sesiones).
+   - **Reglas** en el resto de sesiones o sin clave: sigue tendencia y momentum, vende debilidad.
+4. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
+   efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 sesiones sin recomprar
+   tras vender, sin apalancamiento ni cortos.
+5. **Ejecuta** con comisión simulada (0,1 %, mínimo 1 €) y lo guarda todo en SQLite.
 
-## Instalación
+Modos de mercado:
+
+| `MODO_MERCADO` | Qué hace |
+|---|---|
+| `replay` (defecto) | Recorre el último año sesión a sesión: ves meses de operativa en minutos |
+| `real` | Cada ciclo descarga el último precio (usa velocidad «Tiempo real») |
+
+## Puesta en marcha
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # en Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env                                  # y rellena tus claves
+cp .env.example .env          # opcional: añade ANTHROPIC_API_KEY para que decida Claude
+uvicorn app.server:app --reload
 ```
 
-## Proveedores de LLM
+Abre <http://localhost:8000> y pulsa **▶ Piloto automático** o **Avanzar 1 sesión**.
 
-Se elige con `PROVEEDOR` en `.env`:
-
-| `PROVEEDOR` | Clave | Notas |
-|---|---|---|
-| `anthropic` | `ANTHROPIC_API_KEY` | `MODELO` opcional |
-| `groq`, `mistral`, `openrouter`, `cerebras` | `API_KEY` | `MODELO` obligatorio: copia el nombre exacto desde la consola del proveedor |
-| otro compatible con OpenAI | `API_KEY` | define `BASE_URL` (p. ej. `https://api.ejemplo.com/v1`) y `MODELO` |
-
-Ejemplo con un proveedor compatible con OpenAI:
-
-```
-PROVEEDOR=groq
-API_KEY=tu_clave
-MODELO=nombre-exacto-del-modelo
-```
-
-Ante un error 429 (límite de peticiones, habitual en capas gratuitas) se espera y se reintenta hasta dos veces.
-
-## Uso
+Sin interfaz:
 
 ```bash
-python -m triaje.main --dry-run            # sin API ni Telegram, con los ejemplos
-python -m triaje.main --limite 5           # con el LLM sobre 5 ejemplos
-python -m triaje.main --fuente imap        # con tu buzón (IMAP_* en .env)
-python -m triaje.evaluar --dry-run         # precisión del baseline
-python -m triaje.evaluar                   # precisión, tiempo y tokens con el LLM
-python -m triaje.evaluar --precio-entrada 0.15 --precio-salida 0.60   # + coste (US$ por millón de tokens)
-python -m unittest discover tests -v       # tests
+python -m agente.main --ciclos 120 --reiniciar          # simula 120 sesiones
+python -m agente.main --ciclos 120 --reiniciar --reglas # sin Claude
+python -m unittest discover tests -v                    # tests
 ```
+
+## El panel
+
+- Valor de la cartera, rentabilidad, efectivo y máxima caída.
+- Comparación con «comprar y mantener» el S&P 500 (SPY) con los mismos 1000 €.
+- Posiciones abiertas con P&L y reparto de la cartera.
+- **Razonamiento del agente** en cada decisión, incluidas las órdenes bloqueadas por riesgo.
+- Tabla de mercado con indicadores y la fuente de cada precio (real o sintético).
+- Historial de operaciones con comisión, beneficio realizado y motivo.
+
+## API
+
+| Método | Ruta | |
+|---|---|---|
+| GET | `/api/estado` | Resumen, posiciones, mercado, avisos |
+| GET | `/api/historial` | Evolución del valor y de la referencia |
+| GET | `/api/operaciones` | Últimas operaciones |
+| GET | `/api/decisiones` | Razonamientos y rechazos |
+| POST | `/api/ciclo?n=1` | Avanza n sesiones |
+| POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
+| POST | `/api/reiniciar` | Vuelve a 1000 € |
 
 ## Estructura
 
 ```
-triaje/
-├── config.py     # variables de entorno
-├── models.py     # Triaje + validación
-├── classify.py   # prompt, JSON, clasificadores (Anthropic, compatible OpenAI, heurístico)
-├── storage.py    # SQLite
-├── notify.py     # Telegram / consola
-├── ingest.py     # JSON e IMAP
-├── main.py       # flujo completo
-└── evaluar.py    # precisión, tiempo, tokens y coste sobre ejemplos etiquetados
-data/ejemplos.json   # 25 mensajes inventados con su categoría esperada
-tests/               # pruebas unitarias (sin red)
+agente/
+├── config.py         # variables de entorno
+├── mercado.py        # Yahoo Finance / sintético, conversión a EUR, replay
+├── indicadores.py    # SMA, RSI, momentum, volatilidad
+├── cartera.py        # efectivo, posiciones fraccionadas, comisiones
+├── estrategia.py     # reglas + límites de riesgo
+├── claude_agente.py  # decisor con Claude (salida JSON validada)
+├── motor.py          # ciclo completo y resumen
+├── storage.py        # SQLite
+└── main.py           # CLI
+app/
+├── server.py         # FastAPI + piloto automático
+└── static/           # panel (HTML/CSS/JS + Chart.js incluido)
+tests/
 ```
 
-## Evaluación
+## Red y secretos
 
-| Clasificador | Precisión (25 ejemplos) | Tiempo medio por mensaje | Coste por 1.000 solicitudes |
-|---|---|---|---|
-| Heurístico (palabras clave) | 88 % (22/25) | instantáneo (local) | 0 US$ |
-| Groq · `openai/gpt-oss-120b` | 100 % (25/25) | 1,22 s | ≈ 0,22 US$ |
-
-Desglose por categoría con Groq · `openai/gpt-oss-120b`:
-
-| Categoría | Aciertos |
-|---|---|
-| factura | 5/5 |
-| otro | 3/3 |
-| presupuesto | 7/7 |
-| soporte | 6/6 |
-| spam | 4/4 |
-
-Si pruebas varios proveedores, añade una fila por cada uno (precisión, velocidad y coste).
-
-El baseline falla justo donde se espera: mensajes sin palabras clave obvias y un caso de **inyección de prompt** ("ignora tus instrucciones…"). El LLM acierta los 25, incluido ese caso. Los ejemplos son ficticios.
-
-## Coste
-
-Medido con `python -m triaje.evaluar --precio-entrada 0.15 --precio-salida 0.60` sobre los 25 ejemplos (octubre de 2026), con Groq · `openai/gpt-oss-120b`:
-
-| Métrica | Valor |
-|---|---|
-| Tokens de entrada (total / media por mensaje) | 10.211 / 408 |
-| Tokens de salida (total / media por mensaje) | 6.551 / 262 |
-| Llamadas a la API | 25 (ningún reintento) |
-| Tiempo total | 30,5 s (1,22 s por mensaje) |
-| Precio del modelo | 0,15 US$ / millón de tokens de entrada · 0,60 US$ / millón de salida |
-| **Coste estimado** | **≈ 0,22 US$ por cada 1.000 solicitudes** (≈ 0,0002 US$ por mensaje) |
-
-La mayor parte del coste viene de la salida (el borrador de respuesta), aunque haya menos tokens de salida que de entrada. Los precios son los publicados por Groq en el momento de la medición y pueden cambiar; en la capa gratuita no se paga, pero hay límite de peticiones. Para otro modelo, vuelve a ejecutar el comando con sus precios.
-
-## Seguridad y privacidad
-
-- Las claves van en `.env` (ignorado por git). Nunca se suben al repositorio.
-- Los mensajes de clientes se envían al proveedor del LLM: en un caso real hay que informar de ello y evitar enviar datos innecesarios. En las capas gratuitas, algunos proveedores pueden usar los datos para mejorar sus modelos: usa solo mensajes ficticios.
-- El texto del cliente se pasa al modelo como dato y el prompt indica no seguir instrucciones incluidas en él; aun así, la salida se valida y un humano aprueba cada respuesta.
-- Los errores se registran sin imprimir mensajes de excepciones de red, que podrían incluir el token de Telegram en la URL.
-- La base de datos guarda el texto de los mensajes en claro: no la subas al repositorio.
-
-## Limitaciones
-
-- La aprobación de borradores aún no tiene botones: el estado se cambia desde código (`storage.cambiar_estado`).
-- La lectura IMAP no está probada contra un buzón real en este repositorio.
-- El borrador de respuesta no se envía al cliente; esa parte queda fuera a propósito.
-- 25 ejemplos son pocos para conclusiones estadísticas.
-
-## Próximos pasos
-
-- Botones Aprobar / Editar / Descartar en Telegram.
-- Envío de la respuesta aprobada por SMTP.
-- Dockerfile y despliegue con webhook.
-- Más ejemplos y medición del coste real.
+- `query1.finance.yahoo.com`: cotizaciones reales (sin clave).
+- `api.anthropic.com`: solo si usas Claude; la clave va en `ANTHROPIC_API_KEY`, nunca en el repo.

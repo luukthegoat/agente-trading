@@ -1,0 +1,42 @@
+"""Ejecución sin interfaz: python -m agente.main --ciclos 100 [--reiniciar]"""
+from __future__ import annotations
+
+import argparse
+import logging
+
+from .config import Config
+from .motor import Motor
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Agente de trading simulado (sin dinero real)")
+    ap.add_argument("--ciclos", type=int, default=50, help="sesiones a simular")
+    ap.add_argument("--reiniciar", action="store_true", help="empezar de cero con el capital inicial")
+    ap.add_argument("--reglas", action="store_true", help="no usar Claude aunque haya clave")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.WARNING)
+
+    cfg = Config.desde_entorno()
+    if args.reglas:
+        cfg.modo_decision = "reglas"
+    motor = Motor(cfg)
+    if args.reiniciar:
+        motor.reiniciar()
+    for aviso in motor.mercado.avisos:
+        print("aviso:", aviso)
+    for _ in range(args.ciclos):
+        if not motor.ciclo()["ok"]:
+            print("Fin del histórico.")
+            break
+    r = motor.resumen()
+    print(f"\nFecha simulada: {r['fecha']}  ·  ciclos: {r['ciclos']}  ·  decisor: {r['config']['decisor']}")
+    print(f"Valor: {r['valor_total']:.2f} €  ({r['rentabilidad']:+.2%})  ·  efectivo: {r['efectivo']:.2f} €"
+          f"  ·  referencia SPY: {r['referencia']} €  ·  máx. caída: {r['max_drawdown']:.2%}")
+    for p in r["posiciones"]:
+        print(f"  {p['simbolo']:8} {p['cantidad']:>10.4f}  valor {p['valor']:>8.2f} €  {p['rentabilidad']:+.2%}")
+    o = r["operaciones"]
+    print(f"Operaciones: {o['n']}  ·  comisiones: {o['comisiones']:.2f} €  ·  P&L realizado: {o['pnl_realizado']:.2f} €")
+
+
+if __name__ == "__main__":
+    main()

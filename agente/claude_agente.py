@@ -1,0 +1,93 @@
+"""Decisor con Claude: recibe el estado del mercado y la cartera y devuelve órdenes en JSON.
+
+La salida del modelo se trata como dato no fiable: se valida con el esquema y
+después pasa por los mismos límites de riesgo que la estrategia por reglas.
+"""
+from __future__ import annotations
+
+import json
+import logging
+
+from .cartera import Cartera
+from .config import Config
+from .estrategia import Orden
+
+log = logging.getLogger(__name__)
+
+SISTEMA = """Eres el gestor de una cartera SIMULADA (paper trading) con dinero ficticio en euros.
+Tu objetivo es hacer crecer la cartera a medio plazo controlando el riesgo.
+Recibes, para cada valor, indicadores técnicos calculados a partir de cotizaciones reales,
+y el estado actual de la cartera. Decide qué comprar o vender en esta sesión.
+
+Reglas que el sistema aplicará de todos modos (no hace falta que las repitas):
+- Máximo 25 % del valor total en un solo valor; al menos 10 % en efectivo.
+- Stop-loss automático al -8 % y take-profit parcial al +20 % sobre el coste medio.
+- Comisión de 0,1 % con un mínimo de 1 € por operación: evita operaciones pequeñas o
+  muy frecuentes, porque con una cartera de unos 1000 € las comisiones pesan.
+- Los valores de "en_enfriamiento" se vendieron hace poco: evita recomprarlos ya.
+
+Responde solo con el JSON pedido. En "razonamiento" explica en 2-4 frases, en español,
+por qué decides lo que decides. Si no ves oportunidades claras, no operes."""
+
+ESQUEMA = {
+    "type": "object",
+    "properties": {
+        "razonamiento": {"type": "string"},
+        "ordenes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "simbolo": {"type": "string"},
+                    "accion": {"type": "string", "enum": ["compra", "venta"]},
+                    "importe_eur": {"type": "number", "description": "Solo compras: euros a invertir"},
+                    "fraccion": {"type": "number", "description": "Solo ventas: parte de la posición, de 0 a 1"},
+                    "motivo": {"type": "string"},
+                },
+                "required": ["simbolo", "accion", "importe_eur", "fraccion", "motivo"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["razonamiento", "ordenes"],
+    "additionalProperties": False,
+}
+
+
+class AgenteClaude:
+    nombre = "claude"
+
+    def __init__(self, cfg: Config):
+        import anthropic  # importación diferida: solo hace falta si se usa Claude
+
+        self._anthropic = anthropic
+        self.cliente = anthropic.Anthropic()
+        self.modelo = cfg.modelo
+
+    def decidir(self, contexto: dict, cartera: Cartera, cfg: Config) -> tuple[list[Orden], str]:
+        datos = json.dumps(contexto, ensure_ascii=False, sort_keys=True)
+        resp = self.cliente.messages.create(
+            model=self.modelo,
+            max_tokens=4000,
+            system=SISTEMA,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ESQUEMA}},
+            messages=[{"role": "user", "content": f"Estado de la sesión {contexto['fecha']}:\n{datos}"}],
+        )
+        if resp.stop_reason == "refusal":
+            raise RuntimeError("El modelo rechazó la petición")
+        texto = next((b.text for b in resp.content if b.type == "text"), "")
+        data = json.loads(texto)
+        validos = set(contexto["indicadores"])
+        ordenes = []
+        for o in data.get("ordenes", []):
+            s = str(o.get("simbolo", "")).upper()
+            if s not in validos:
+                continue
+            ordenes.append(Orden(
+                simbolo=s,
+                accion=o.get("accion", ""),
+                importe=max(0.0, float(o.get("importe_eur") or 0)),
+                fraccion=float(o.get("fraccion") or 0),
+                motivo=str(o.get("motivo", ""))[:300],
+            ))
+        return ordenes, str(data.get("razonamiento", ""))[:1500]

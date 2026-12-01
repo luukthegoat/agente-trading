@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agente de Trading</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/vendor/chart.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Agente de Trading <span class="tag">SIMULADO</span></h1>
+      <p class="sub">Paper trading con dinero ficticio · <span id="cfg"></span></p>
+    </div>
+    <div class="controles">
+      <button id="btn-auto" class="primario">▶ Piloto automático</button>
+      <label>Velocidad
+        <select id="velocidad">
+          <option value="0.5">Muy rápida</option>
+          <option value="3" selected>Normal</option>
+          <option value="10">Lenta</option>
+          <option value="300">Tiempo real (5 min)</option>
+        </select>
+      </label>
+      <button id="btn-paso">Avanzar 1 sesión</button>
+      <button id="btn-20">+20 sesiones</button>
+      <button id="btn-reset" class="peligro">Reiniciar</button>
+    </div>
+  </header>
+
+  <div id="avisos"></div>
+
+  <section class="kpis">
+    <div class="kpi"><span>Valor de la cartera</span><strong id="k-valor">–</strong><em id="k-rent"></em></div>
+    <div class="kpi"><span>Efectivo</span><strong id="k-efectivo">–</strong><em id="k-invertido"></em></div>
+    <div class="kpi"><span>Referencia (SPY)</span><strong id="k-ref">–</strong><em id="k-vsref"></em></div>
+    <div class="kpi"><span>Máx. caída</span><strong id="k-dd">–</strong><em id="k-fecha"></em></div>
+    <div class="kpi"><span>Operaciones</span><strong id="k-ops">–</strong><em id="k-com"></em></div>
+  </section>
+
+  <section class="rejilla">
+    <div class="panel ancho">
+      <h2>Evolución del valor</h2>
+      <div class="grafico"><canvas id="grafico"></canvas></div>
+    </div>
+    <div class="panel">
+      <h2>Posiciones abiertas</h2>
+      <table id="t-pos"><thead><tr><th>Valor</th><th>Cant.</th><th>Coste</th><th>Precio</th><th>Importe</th><th>P&amp;L</th></tr></thead><tbody></tbody></table>
+      <div class="grafico-peq"><canvas id="reparto"></canvas></div>
+    </div>
+    <div class="panel">
+      <h2>Razonamiento del agente</h2>
+      <ul id="decisiones"></ul>
+    </div>
+    <div class="panel ancho">
+      <h2>Mercado</h2>
+      <table id="t-mercado"><thead><tr><th>Símbolo</th><th>Precio €</th><th>Día</th><th>Mom. 20d</th><th>RSI</th><th>Tendencia</th><th>Fuente</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="panel ancho">
+      <h2>Historial de operaciones</h2>
+      <table id="t-ops"><thead><tr><th>Fecha</th><th>Operación</th><th>Valor</th><th>Importe</th><th>Comisión</th><th>P&amp;L</th><th>Decisor</th><th>Motivo</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+  <footer>Simulación educativa. No es asesoramiento financiero ni opera con dinero real.</footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>
