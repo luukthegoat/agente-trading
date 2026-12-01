@@ -36,6 +36,12 @@ Cambiar de modo empieza una cartera nueva (no se mezclan operaciones del histór
 
 ## Puesta en marcha
 
+**Windows, la forma fácil:** haz doble clic en `iniciar.bat`. Actualiza el código, instala lo
+necesario, prepara `.env` (conservando tu clave de Anthropic), abre el navegador y arranca el
+agente. Deja la ventana abierta mientras quieras que opere.
+
+Manualmente:
+
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
