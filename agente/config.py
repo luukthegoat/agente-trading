@@ -1,0 +1,66 @@
+"""Configuración leída de variables de entorno (y de .env si existe)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _cargar_dotenv(ruta: str = ".env") -> None:
+    p = Path(ruta)
+    if not p.exists():
+        return
+    for linea in p.read_text(encoding="utf-8").splitlines():
+        linea = linea.strip()
+        if not linea or linea.startswith("#") or "=" not in linea:
+            continue
+        clave, valor = linea.split("=", 1)
+        os.environ.setdefault(clave.strip(), valor.strip())
+
+
+@dataclass
+class Config:
+    capital_inicial: float = 1000.0
+    simbolos: list[str] = field(default_factory=lambda: ["AAPL", "MSFT", "NVDA", "AMZN", "SPY", "SAN.MC", "ITX.MC", "IBE.MC"])
+    fuente_precios: str = "auto"      # auto | yahoo | sintetico
+    modo_mercado: str = "replay"      # replay | real
+    modo_decision: str = "auto"       # auto | claude | reglas
+    modelo: str = "claude-opus-5-5"
+    claude_cada: int = 5
+    comision_pct: float = 0.1
+    comision_min: float = 1.0
+    intervalo_seg: float = 3.0
+    db_path: str = "trading.db"
+    # Límites de riesgo (no configurables por el agente)
+    max_peso_posicion: float = 0.25   # máx. 25 % de la cartera en un valor
+    min_efectivo: float = 0.10        # mantener al menos 10 % en efectivo
+    stop_loss: float = 0.08           # vender si cae 8 % bajo el coste medio
+    take_profit: float = 0.20         # vender la mitad si sube 20 %
+    orden_minima: float = 25.0        # no operar por menos de 25 €
+
+    @property
+    def usa_claude(self) -> bool:
+        if self.modo_decision == "reglas":
+            return False
+        if self.modo_decision == "claude":
+            return True
+        return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+    @classmethod
+    def desde_entorno(cls) -> "Config":
+        _cargar_dotenv()
+        e = os.environ.get
+        c = cls()
+        c.capital_inicial = float(e("CAPITAL_INICIAL", c.capital_inicial))
+        if e("SIMBOLOS"):
+            c.simbolos = [s.strip().upper() for s in e("SIMBOLOS", "").split(",") if s.strip()]
+        c.fuente_precios = e("FUENTE_PRECIOS", c.fuente_precios).lower()
+        c.modo_mercado = e("MODO_MERCADO", c.modo_mercado).lower()
+        c.modo_decision = e("MODO_DECISION", c.modo_decision).lower()
+        c.modelo = e("MODELO", c.modelo)
+        c.claude_cada = max(1, int(e("CLAUDE_CADA", c.claude_cada)))
+        c.comision_pct = float(e("COMISION_PCT", c.comision_pct))
+        c.comision_min = float(e("COMISION_MIN", c.comision_min))
+        c.intervalo_seg = float(e("INTERVALO_SEG", c.intervalo_seg))
+        c.db_path = e("DB_PATH", c.db_path)
+        return c
