@@ -91,14 +91,14 @@ class EstrategiaReglas:
             en_cartera = s in cartera.posiciones
             alcista = ind["tendencia"] == "alcista"
             mom, rsi = ind["momentum20"] or 0, ind["rsi14"] or 50
-            precio, sma20 = ind["precio"], ind["sma20"]
-            if en_cartera and not alcista and (mom < -0.04 or precio < ind["sma50"] * 0.97):
+            cierre, sma20 = ind["cierre"], ind["sma20"]  # señales con el cierre: no cambian durante el día
+            if en_cartera and not alcista and (mom < -0.04 or cierre < ind["sma50"] * 0.97):
                 ordenes.append(Orden(s, "venta", fraccion=1.0,
                                      motivo=f"Tendencia bajista (SMA20<SMA50) y momentum {mom:+.1%}"))
             elif en_cartera and rsi > 78 and not cartera.posiciones[s].parcial:
                 ordenes.append(Orden(s, "venta", fraccion=0.3, motivo=f"Sobrecompra (RSI {rsi:.0f}), recoge parte"))
             elif (not en_cartera and s not in contexto.get("en_enfriamiento", [])
-                  and alcista and mom > 0.04 and precio > sma20 and 45 < rsi < 70):
+                  and alcista and mom > 0.04 and cierre > sma20 and 45 < rsi < 70):
                 candidatos.append((mom, s, rsi))
         candidatos.sort(reverse=True)
         for mom, s, rsi in candidatos[:2]:

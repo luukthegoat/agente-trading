@@ -160,7 +160,7 @@ async function pintarGrafico() {
 async function pintarDecisiones() {
   const d = await api("/api/decisiones?limite=30");
   $("#decisiones").innerHTML = d.length ? d.map((x) => `
-    <li><div class="meta">${esc(x.fecha)} · ${x.decisor === "claude" ? "🧠 Claude" : "📐 Reglas"}</div>
+    <li><div class="meta">${esc(x.fecha)} · ${{ claude: "🧠 Claude", riesgo: "🛡 Límites de riesgo" }[x.decisor] || "📐 Reglas"}</div>
     <div>${esc(x.razonamiento)}</div>
     ${x.ordenes.map((o) => `<span class="chip ${o.accion === "compra" ? "pos" : "neg"}">${o.accion} ${esc(o.simbolo)}${o.accion === "compra" ? " " + eur(o.importe) : " " + Math.round(o.fraccion * 100) + " %"}</span>`).join("")}
     ${x.rechazos.map((r) => `<span class="chip">⛔ ${esc(r)}</span>`).join("")}</li>`).join("")

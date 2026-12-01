@@ -103,14 +103,77 @@ class TestMotor(unittest.TestCase):
         self.assertEqual(m2.ciclos, 30)
         self.assertAlmostEqual(m2.resumen()["valor_total"], valor, places=2)
 
-    def test_fallo_de_claude_usa_reglas(self):
+    def test_fallo_de_claude_no_opera_con_reglas(self):
         self.cfg.modo_decision = "claude"
         m = Motor(self.cfg)
         roto = mock.Mock(nombre="claude")
         roto.decidir.side_effect = RuntimeError("sin red")
         m.claude = roto
+        m.reglas.decidir = mock.Mock(side_effect=AssertionError("las reglas no deben decidir"))
         self.assertTrue(m.ciclo()["ok"])
         self.assertIn("sin red", m.error_claude)
+        self.assertEqual(m.storage.operaciones(), [])
+        self.assertIn("no se opera", m.storage.decisiones()[0]["razonamiento"])
+
+    def test_con_claude_solo_decide_claude(self):
+        self.cfg.modo_decision = "claude"
+        self.cfg.claude_cada = 3
+        m = Motor(self.cfg)
+        m.claude = mock.Mock(nombre="claude")
+        m.claude.decidir.return_value = ([], "nada")
+        m.reglas.decidir = mock.Mock(side_effect=AssertionError("las reglas no deben decidir"))
+        for _ in range(7):
+            m.ciclo()
+        self.assertEqual(m.claude.decidir.call_count, 3)  # ciclos 1, 4 y 7
+
+    def test_limite_de_operaciones_al_dia(self):
+        self.cfg.max_ops_dia = 4
+        m = Motor(self.cfg)
+        simbolos = m.mercado.simbolos[:6]
+        m.reglas.decidir = lambda ctx, c, cfg: ([Orden(s, "compra", importe=60, motivo="x") for s in simbolos], "")
+        m.ciclo()
+        self.assertEqual(len(m.storage.operaciones()), 4)
+        self.assertIn("operaciones al día", " ".join(m.storage.decisiones()[0]["rechazos"]))
+
+    def test_dias_minimos_antes_de_vender(self):
+        self.cfg.min_dias_posicion = 5  # días naturales: la sesión siguiente nunca está a 5 o más
+        m = Motor(self.cfg)
+        s = m.mercado.simbolos[0]
+        m.reglas.decidir = lambda ctx, c, cfg: ([Orden(s, "compra", importe=100, motivo="x")], "")
+        m.ciclo()
+        self.assertIn(s, m.cartera.posiciones)
+        m.reglas.decidir = lambda ctx, c, cfg: ([Orden(s, "venta", fraccion=1.0, motivo="y")], "")
+        m.ciclo()  # sesión siguiente: aún no se puede vender
+        self.assertIn(s, m.cartera.posiciones)
+        self.assertIn("mínimo 5", " ".join(m.storage.decisiones()[0]["rechazos"]))
+        for _ in range(6):
+            m.ciclo()
+        self.assertNotIn(s, m.cartera.posiciones)
+        self.assertNotIn(s, m.apertura)
+
+
+class TestSenalesEstables(unittest.TestCase):
+    def test_precio_en_vivo_no_cambia_las_senales(self):
+        from agente import indicadores
+        cierres = [100 + i * 0.5 for i in range(60)]
+        a = indicadores.resumen(cierres, vivo=cierres[-1] * 1.03)
+        b = indicadores.resumen(cierres, vivo=cierres[-1] * 0.97)
+        for k in ("cierre", "sma20", "sma50", "tendencia", "rsi14", "momentum20"):
+            self.assertEqual(a[k], b[k], k)
+        self.assertAlmostEqual(a["precio"], cierres[-1] * 1.03, places=3)
+        self.assertAlmostEqual(a["var_1d"], 0.03, places=4)
+
+    def test_motor_real_usa_cierres_anteriores(self):
+        tmp = tempfile.mkdtemp()
+        cfg = cfg_test()
+        cfg.db_path = os.path.join(tmp, "t.db")
+        cfg.modo_mercado = "real"
+        m = Motor(cfg)
+        s = m.mercado.simbolos[0]
+        h = m.mercado.historia(s, 61)
+        ind = m.indicadores(s)
+        self.assertAlmostEqual(ind["precio"], round(h[-1], 4))
+        self.assertAlmostEqual(ind["cierre"], round(h[-2], 4))
 
 
 class TestMercado(unittest.TestCase):

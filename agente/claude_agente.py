@@ -17,8 +17,10 @@ log = logging.getLogger(__name__)
 SISTEMA = """Eres el gestor de una cartera SIMULADA (paper trading) con dinero ficticio en euros.
 Tu objetivo es hacer crecer la cartera a medio plazo controlando el riesgo.
 Las órdenes se ejecutan al precio real del momento, aunque el dinero sea ficticio.
-Recibes, para cada valor, indicadores técnicos calculados con cierres diarios reales y el
-precio actual, y el estado de la cartera. Se te consulta varias veces al día: no hace falta
+Recibes, para cada valor, indicadores técnicos calculados con los cierres diarios de días
+anteriores ("cierre" es el último de ellos, así que no cambian durante la sesión), el precio
+actual ("precio", al que se ejecutaría la orden; "var_1d" es su variación sobre "cierre") y el
+estado de la cartera. Se te consulta varias veces al día: no hace falta
 operar en cada consulta. Decide qué comprar o vender ahora.
 
 Reglas que el sistema aplicará de todos modos (no hace falta que las repitas):
@@ -30,6 +32,10 @@ Reglas que el sistema aplicará de todos modos (no hace falta que las repitas):
 - Solo recibes indicadores de los valores cuya bolsa está abierta ahora; los de
   "mercado_cerrado" no se pueden negociar en este momento.
 - Si "solo_ventas" es true, la cartera ha tocado el freno de pérdidas: no propongas compras.
+- Como mucho "max_operaciones_dia" operaciones al día; hoy llevas "operaciones_hoy".
+  Las que pasen del límite se descartan (las ventas se atienden antes que las compras).
+- Los valores de "sin_vender_aun" se compraron hace muy poco: no se pueden vender todavía
+  (el stop-loss sí actúa). Compra solo lo que estés dispuesto a mantener varios días.
 
 Responde solo con el JSON pedido. En "razonamiento" explica en 2-4 frases, en español,
 por qué decides lo que decides. Si no ves oportunidades claras, no operes."""

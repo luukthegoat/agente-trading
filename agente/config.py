@@ -40,6 +40,8 @@ class Config:
     take_profit: float = 0.20         # vender la mitad si sube 20 %
     orden_minima: float = 25.0        # no operar por menos de 25 €
     perdida_max: float = 0.25         # freno: con -25 % sobre el capital inicial solo se permite vender
+    max_ops_dia: int = 4              # máx. operaciones al día del decisor (stop-loss y take-profit aparte)
+    min_dias_posicion: int = 3        # días mínimos en cartera antes de que el decisor pueda vender
 
     @property
     def usa_claude(self) -> bool:
@@ -68,5 +70,7 @@ class Config:
         c.auto_inicio = e("AUTO_INICIO", "true").lower() in ("1", "true", "si", "sí", "yes")
         c.deslizamiento_pct = float(e("DESLIZAMIENTO_PCT", c.deslizamiento_pct))
         c.perdida_max = float(e("PERDIDA_MAX_PCT", c.perdida_max * 100)) / 100
+        c.max_ops_dia = max(1, int(e("MAX_OPERACIONES_DIA") or c.max_ops_dia))
+        c.min_dias_posicion = max(0, int(e("MIN_DIAS_POSICION") or c.min_dias_posicion))
         c.db_path = e("DB_PATH", c.db_path)
         return c

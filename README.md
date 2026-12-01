@@ -15,15 +15,20 @@ Con el piloto automático, cada 5 minutos el agente:
    española; los festivos los detecta con la sesión que informa Yahoo). Si todo está cerrado, espera.
 2. **Lee el mercado**: precio en vivo y cierres diarios de cada valor, convertidos a euros.
    En modo real **nunca opera con precios inventados**: si Yahoo no responde, no negocia ese valor.
-3. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad.
-4. **Decide**:
+3. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad. Se calculan con los
+   **cierres de días anteriores**, así que no cambian durante la sesión; el precio en vivo solo se usa
+   para ejecutar y para el stop-loss.
+4. **Decide un solo decisor**:
    - **Claude** (`claude-haiku-5-5` por defecto, ~0,1 céntimos por decisión) si hay
-     `ANTHROPIC_API_KEY`, cada `CLAUDE_CADA` ciclos: devuelve órdenes en JSON validado, con su razonamiento.
-   - **Reglas** en el resto de ciclos o sin clave: sigue tendencia y momentum, vende debilidad.
+     `ANTHROPIC_API_KEY`, cada `CLAUDE_CADA` ciclos: devuelve órdenes en JSON validado, con su
+     razonamiento. En los ciclos intermedios, o si Claude falla, no se proponen órdenes: solo actúan
+     los límites de riesgo (mezclar decisores provocaba compras y ventas contradictorias).
+   - **Reglas** si no hay clave: siguen tendencia y momentum y venden debilidad.
 5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
    efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 días sin recomprar
-   tras vender, sin apalancamiento ni cortos, y **freno de pérdidas**: con −25 % sobre el capital
-   inicial solo puede vender.
+   tras vender, sin apalancamiento ni cortos, **máx. 4 operaciones al día** (`MAX_OPERACIONES_DIA`),
+   **3 días mínimos en cartera** antes de vender salvo stop-loss (`MIN_DIAS_POSICION`), y
+   **freno de pérdidas**: con −25 % sobre el capital inicial solo puede vender.
 6. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
    comisión (0,1 %, mínimo 1 €). Todo queda en SQLite (`trading.db`).
 
@@ -53,7 +58,8 @@ Para que decida Claude, pulsa **🧠 Conectar Claude** en el panel y pega tu cla
 llamada de prueba y se guarda en `.env` sin reiniciar nada.
 
 Con Claude conectado, los selectores **Modelo** (Haiku, Sonnet u Opus) y **Claude decide** (cada
-cuántos ciclos, `CLAUDE_CADA`) cambian el ajuste al momento y lo guardan en `.env`.
+cuántos ciclos, `CLAUDE_CADA`) cambian el ajuste al momento y lo guardan en `.env`. Con Claude conectado, las reglas
+dejan de decidir y entre dos turnos de Claude solo actúan el stop-loss y la toma de beneficios.
 
 Abre <http://localhost:8000>. El piloto automático arranca solo (`AUTO_INICIO=true`) y el agente
 opera mientras el servidor siga encendido. **Comprobar ahora** fuerza una comprobación.

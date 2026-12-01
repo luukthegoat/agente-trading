@@ -36,18 +36,29 @@ def volatilidad(v: list[float], n: int = 20) -> float | None:
     return math.sqrt(sum((x - m) ** 2 for x in r) / (n - 1)) * math.sqrt(252)
 
 
-def resumen(v: list[float]) -> dict:
-    """Indicadores redondeados para mostrar en la app o enviar a Claude."""
+def resumen(v: list[float], vivo: float | None = None) -> dict:
+    """Indicadores redondeados para mostrar en la app o enviar a Claude.
+
+    `v` son cierres diarios. Si se pasa `vivo` (precio del momento), los indicadores se
+    calculan solo con los cierres (no cambian a lo largo del día) y `vivo` se usa como
+    precio actual; `cierre` es siempre el último cierre con el que se calcularon las señales.
+    """
     def r(x, d=4):
         return None if x is None else round(x, d)
     s20, s50 = sma(v, 20), sma(v, 50)
+    precio = vivo if vivo is not None else v[-1]
+    if vivo is not None:
+        var_1d = vivo / v[-1] - 1 if v else None
+    else:
+        var_1d = v[-1] / v[-2] - 1 if len(v) > 1 else None
     return {
-        "precio": r(v[-1]),
+        "precio": r(precio),
+        "cierre": r(v[-1]),
         "sma20": r(s20),
         "sma50": r(s50),
         "tendencia": None if s20 is None or s50 is None else ("alcista" if s20 > s50 else "bajista"),
         "rsi14": r(rsi(v), 1),
         "momentum20": r(momentum(v, 20)),
-        "var_1d": r(v[-1] / v[-2] - 1) if len(v) > 1 else None,
+        "var_1d": r(var_1d),
         "volatilidad_anual": r(volatilidad(v)),
     }
