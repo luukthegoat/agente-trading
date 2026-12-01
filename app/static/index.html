@@ -14,6 +14,7 @@
       <p class="sub"><span id="estado-mercado" class="estado">–</span> Dinero ficticio, precios reales · <span id="cfg"></span></p>
     </div>
     <div class="controles">
+      <button id="btn-claude">🧠 Conectar Claude</button>
       <button id="btn-auto" class="primario">▶ Piloto automático</button>
       <label>Velocidad
         <select id="velocidad"></select>
@@ -23,6 +24,21 @@
       <button id="btn-reset" class="peligro">Reiniciar</button>
     </div>
   </header>
+
+  <dialog id="dlg-claude">
+    <form method="dialog" id="form-claude">
+      <h2>Conectar Claude</h2>
+      <p>Pega tu clave de la API de Anthropic. La creas en
+        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com → API Keys</a>.
+        Se guarda solo en tu PC (archivo <code>.env</code>) y nunca se sube a GitHub.</p>
+      <input id="clave" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false">
+      <p id="clave-msg" class="meta"></p>
+      <div class="dlg-botones">
+        <button value="cancel" formnovalidate>Cancelar</button>
+        <button id="clave-guardar" class="primario" value="default">Comprobar y guardar</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="avisos"></div>
 

@@ -47,3 +47,12 @@ footer { margin-top: 16px; color: var(--suave); font-size: 12px; text-align: cen
 .estado { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 10px; margin-right: 6px; border: 1px solid var(--borde); }
 .estado.abierto { color: var(--verde); border-color: var(--verde); }
 .estado.cerrado { color: var(--suave); }
+dialog { border: 1px solid var(--borde); border-radius: 12px; background: var(--panel); color: var(--texto); max-width: min(460px, calc(100vw - 32px)); padding: 18px; }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+dialog h2 { text-transform: none; letter-spacing: 0; color: var(--texto); font-size: 16px; }
+dialog p { color: var(--suave); }
+dialog a { color: var(--acento); }
+dialog input { width: 100%; font: inherit; padding: 8px; border-radius: 6px; border: 1px solid var(--borde); background: var(--fondo); color: var(--texto); }
+.dlg-botones { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.meta { font-size: 12px; }
+#btn-claude.conectado { color: var(--verde); border-color: var(--verde); }

@@ -96,3 +96,30 @@ class AgenteClaude:
                 motivo=str(o.get("motivo", ""))[:300],
             ))
         return ordenes, str(data.get("razonamiento", ""))[:1500]
+
+
+def probar_clave(clave: str, modelo: str) -> str | None:
+    """Hace una llamada mínima (fracción de céntimo) para comprobar la clave. Devuelve un error legible o None."""
+    import anthropic
+
+    cliente = anthropic.Anthropic(api_key=clave, max_retries=1, timeout=30)
+    try:
+        cliente.messages.create(model=modelo, max_tokens=16, output_config={"effort": "low"},
+                                messages=[{"role": "user", "content": "Responde solo: ok"}])
+        return None
+    except anthropic.AuthenticationError:
+        return "La clave no es válida. Cópiala de nuevo desde la Console de Anthropic."
+    except anthropic.PermissionDeniedError:
+        return "La clave no tiene permiso para usar la API."
+    except anthropic.NotFoundError:
+        return f"El modelo {modelo} no está disponible para esta cuenta."
+    except anthropic.RateLimitError:
+        return "Límite de peticiones alcanzado. Prueba en un minuto."
+    except anthropic.BadRequestError as e:
+        if "credit" in str(e).lower():
+            return "La cuenta no tiene saldo. Añade crédito en la Console de Anthropic (Billing)."
+        return f"Petición rechazada: {e.message}"
+    except anthropic.APIStatusError as e:
+        return f"Error de Anthropic ({e.status_code}). Prueba más tarde."
+    except anthropic.APIConnectionError:
+        return "No se pudo conectar con api.anthropic.com. Revisa tu conexión."

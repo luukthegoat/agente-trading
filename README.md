@@ -49,6 +49,9 @@ cp .env.example .env          # opcional: añade ANTHROPIC_API_KEY para que deci
 python -m uvicorn app.server:app
 ```
 
+Para que decida Claude, pulsa **🧠 Conectar Claude** en el panel y pega tu clave: se comprueba con una
+llamada de prueba y se guarda en `.env` sin reiniciar nada.
+
 Abre <http://localhost:8000>. El piloto automático arranca solo (`AUTO_INICIO=true`) y el agente
 opera mientras el servidor siga encendido. **Comprobar ahora** fuerza una comprobación.
 

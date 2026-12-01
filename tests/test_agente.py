@@ -250,5 +250,21 @@ class TestBrokerYFreno(unittest.TestCase):
         self.assertIn("freno", " ".join(m.storage.decisiones()[0]["rechazos"]))
 
 
+
+class TestClave(unittest.TestCase):
+    def test_guardar_y_borrar_clave_sin_tocar_el_resto(self):
+        from pathlib import Path
+        from agente.preparar_env import guardar_clave
+        env = Path(tempfile.mkdtemp()) / ".env"
+        env.write_text("MODO_MERCADO=real\nANTHROPIC_API_KEY=\nCLAUDE_CADA=5\n")
+        guardar_clave("sk-ant-nueva", env)
+        self.assertEqual(env.read_text(), "MODO_MERCADO=real\nANTHROPIC_API_KEY=sk-ant-nueva\nCLAUDE_CADA=5\n")
+        guardar_clave("", env)
+        self.assertIn("ANTHROPIC_API_KEY=\n", env.read_text())
+        otro = env.parent / "otro.env"
+        guardar_clave("sk-ant-x", otro)
+        self.assertEqual(otro.read_text(), "ANTHROPIC_API_KEY=sk-ant-x\n")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,10 @@ function pintarKPIs(e) {
   $("#k-com").textContent = `Comisiones ${eur(o.comisiones)} · ${acierto}`;
   $("#avisos").innerHTML = (e.avisos || []).map((a) => `<div>⚠ ${esc(a)}</div>`).join("")
     + (e.fin_historico ? "<div>Fin del histórico: pulsa Reiniciar para volver a empezar.</div>" : "");
+  const bc = $("#btn-claude");
+  bc.classList.toggle("conectado", e.claude_conectado);
+  bc.textContent = e.claude_conectado ? "🧠 Claude conectado" : "🧠 Conectar Claude";
+  bc.title = e.claude_conectado ? "Pulsa para desconectar o cambiar la clave" : "";
   auto = e.auto;
   $("#btn-auto").textContent = auto ? "⏸ Pausar" : "▶ Piloto automático";
 }
@@ -163,6 +167,33 @@ $("#btn-auto").onclick = (ev) => accion(ev.target, () => api(`/api/auto?activo=$
 $("#velocidad").onchange = () => auto && api(`/api/auto?activo=true&velocidad=${$("#velocidad").value}`, "POST");
 $("#btn-reset").onclick = (ev) => confirm("¿Reiniciar la simulación con el capital inicial? Se borra el historial.")
   && accion(ev.target, () => api("/api/reiniciar", "POST"));
+
+$("#btn-claude").onclick = async () => {
+  if ($("#btn-claude").classList.contains("conectado")) {
+    if (!confirm("Claude está conectado. ¿Quieres desconectarlo para cambiar la clave?")) return;
+    await api("/api/clave", "DELETE");
+    await refrescar();
+  }
+  $("#clave").value = ""; $("#clave-msg").textContent = "";
+  $("#dlg-claude").showModal();
+};
+$("#clave-guardar").onclick = async (ev) => {
+  ev.preventDefault();
+  const b = ev.target, msg = $("#clave-msg");
+  b.disabled = true; msg.textContent = "Comprobando la clave con una llamada de prueba…";
+  try {
+    const r = await fetch("/api/clave", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clave: $("#clave").value }) });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      msg.textContent = "❌ " + (typeof d.detail === "string" ? d.detail : "No se pudo guardar la clave.");
+      return;
+    }
+    msg.textContent = "✅ Conectado. Claude decidirá en el próximo ciclo con mercado abierto.";
+    setTimeout(() => $("#dlg-claude").close(), 1500);
+    await refrescar();
+  } finally { b.disabled = false; }
+};
 
 refrescar();
 setInterval(refrescar, 2000);

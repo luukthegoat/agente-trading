@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 
 from agente.config import Config
 from agente.motor import Motor
+from agente.preparar_env import guardar_clave
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 ESTATICOS = Path(__file__).parent / "static"
@@ -67,7 +70,8 @@ def inicio():
 @app.get("/api/estado")
 def estado():
     p = _piloto()
-    return {**p.motor.resumen(), "auto": p.activo, "velocidad": p.velocidad}
+    return {**p.motor.resumen(), "auto": p.activo, "velocidad": p.velocidad,
+            "claude_conectado": bool(os.environ.get("ANTHROPIC_API_KEY"))}
 
 
 @app.get("/api/historial")
@@ -111,4 +115,41 @@ def auto(activo: bool, velocidad: float | None = None):
 async def reiniciar():
     p = _piloto()
     await asyncio.to_thread(p.motor.reiniciar)
+    return {"ok": True}
+
+
+class Clave(BaseModel):
+    clave: str
+
+
+@app.post("/api/clave")
+async def conectar_claude(datos: Clave):
+    """Comprueba la clave de Anthropic, la guarda en .env y el agente empieza a usarla sin reiniciar."""
+    from agente.claude_agente import probar_clave
+
+    clave = datos.clave.strip()
+    if not clave.startswith("sk-ant-") or len(clave) < 30 or any(c.isspace() for c in clave):
+        raise HTTPException(400, "Eso no parece una clave de Anthropic (empieza por sk-ant-).")
+    motor = _piloto().motor
+    error = await asyncio.to_thread(probar_clave, clave, motor.cfg.modelo)
+    if error:
+        raise HTTPException(400, error)
+    guardar_clave(clave)
+    os.environ["ANTHROPIC_API_KEY"] = clave
+    with motor.lock:
+        motor.claude = None          # se recrea con la clave nueva en el próximo turno de Claude
+        motor.error_claude = None
+        if motor.cfg.modo_decision == "reglas":
+            motor.cfg.modo_decision = "auto"
+    return {"ok": True}
+
+
+@app.delete("/api/clave")
+def desconectar_claude():
+    guardar_clave("")
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+    motor = _piloto().motor
+    with motor.lock:
+        motor.claude = None
+        motor.error_claude = None
     return {"ok": True}
