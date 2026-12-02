@@ -1,6 +1,7 @@
 """Datos de mercado: cotizaciones reales de Yahoo Finance o series sintéticas.
 
-Todos los precios se convierten a euros. En modo "replay" el mercado recorre
+Todos los precios se convierten a la moneda de la cartera (dólares por defecto; también
+euros). En modo "replay" el mercado recorre
 el histórico diario día a día (un ciclo = una sesión), lo que permite ver al
 agente operar en minutos. En modo "real" cada ciclo usa el último precio.
 """
@@ -22,7 +23,9 @@ log = logging.getLogger(__name__)
 URL_YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{simbolo}?range={rango}&interval=1d"
 CABECERAS = {"User-Agent": "Mozilla/5.0 (paper-trading-simulator)"}
 
-# Precio inicial aproximado (en EUR) para las series sintéticas
+FX_DEFECTO = 1.08   # dólares por euro si no se puede descargar el tipo de cambio
+
+# Precio inicial aproximado para las series sintéticas (ya en la moneda de la cartera)
 PRECIO_BASE = {"AAPL": 210, "MSFT": 390, "NVDA": 120, "AMZN": 180, "SPY": 520,
                "SAN.MC": 4.5, "ITX.MC": 48, "IBE.MC": 13.5}
 
@@ -31,10 +34,10 @@ PRECIO_BASE = {"AAPL": 210, "MSFT": 390, "NVDA": 120, "AMZN": 180, "SPY": 520,
 class Serie:
     simbolo: str
     fechas: list[str]
-    cierres: list[float]          # en EUR
+    cierres: list[float]          # en la moneda de la cartera
     moneda: str = "EUR"
     fuente: str = "sintetico"
-    vivo: dict = field(default_factory=dict)   # precio en vivo (en EUR), hora y sesión (solo Yahoo)
+    vivo: dict = field(default_factory=dict)   # precio en vivo (ya convertido), hora y sesión (solo Yahoo)
 
 
 def _descargar_yahoo(simbolo: str, rango: str = "1y", timeout: float = 8) -> tuple[list[str], list[float], str, dict]:
@@ -90,32 +93,38 @@ def _serie_sintetica(simbolo: str, dias: int = 260, semilla: int | None = None) 
     return Serie(simbolo, fechas, cierres, "EUR", "sintetico")
 
 
+def _factor(moneda: str, base: str, eurusd: float | None) -> float:
+    """Multiplicador para pasar un precio en `moneda` a `base` (USD o EUR). eurusd = dólares por euro."""
+    eurusd = eurusd or FX_DEFECTO
+    if moneda == "GBp":          # peniques
+        return _factor("GBP", base, eurusd) / 100
+    a_eur = {"EUR": 1.0, "USD": 1 / eurusd, "GBP": 1.17}.get(moneda, 1 / eurusd)
+    return a_eur if base == "EUR" else a_eur * eurusd
+
+
 def _factor_eur(moneda: str, fx_actual: float | None) -> float:
-    """Divisor para pasar un precio en `moneda` a euros con el último tipo de cambio."""
-    if moneda == "EUR":
-        return 1.0
-    if moneda == "GBp":
-        return 100 * 1.17
-    if moneda == "USD":
-        return fx_actual or 1.08
-    return 1.08
+    """Divisor para pasar un precio en `moneda` a euros (compatibilidad)."""
+    return 1 / _factor(moneda, "EUR", fx_actual)
+
+
+def _a_base(fechas: list[str], valores: list[float], moneda: str, fx: dict[str, float] | None,
+            base: str = "EUR") -> list[float]:
+    """Convierte una serie diaria a la moneda base con el tipo de cambio de cada día."""
+    if moneda == base:
+        return valores
+    if not fx:
+        f = _factor(moneda, base, None)
+        return [v * f for v in valores]
+    ultimo = next(iter(fx.values()))
+    res = []
+    for d, v in zip(fechas, valores):
+        ultimo = fx.get(d, ultimo)
+        res.append(v * _factor(moneda, base, ultimo))
+    return res
 
 
 def _a_eur(fechas: list[str], valores: list[float], moneda: str, fx: dict[str, float] | None) -> list[float]:
-    if moneda == "EUR":
-        return valores
-    if moneda == "GBp":  # peniques
-        valores = [v / 100 for v in valores]
-        moneda = "GBP"
-    if moneda == "USD" and fx:
-        ultimo = next(iter(fx.values()))
-        res = []
-        for f, v in zip(fechas, valores):
-            ultimo = fx.get(f, ultimo)
-            res.append(v / ultimo)  # EURUSD = USD por 1 EUR
-        return res
-    # Sin tipo de cambio: aproximación fija
-    return [v / 1.08 for v in valores]
+    return _a_base(fechas, valores, moneda, fx, "EUR")
 
 
 @dataclass
@@ -130,6 +139,8 @@ class Mercado:
     cursor: int = 0
     avisos: list[str] = field(default_factory=list)
     minutos_retraso_max: int = 90   # cotización más antigua que esto con la bolsa "abierta" = no fiable
+    moneda: str = "EUR"             # moneda de la cartera: USD | EUR
+    eurusd: float | None = None     # último tipo de cambio (dólares por euro), si se pudo descargar
 
     # ------------------------------------------------------------------ carga
     def cargar(self, rango: str = "1y") -> None:
@@ -148,11 +159,12 @@ class Mercado:
                 descargas = dict(zip(["EURUSD=X", *self.simbolos], ex.map(bajar, ["EURUSD=X", *self.simbolos])))
             r = descargas["EURUSD=X"]
             if isinstance(r, Exception):
-                self.avisos.append(f"Sin tipo de cambio EUR/USD ({r.__class__.__name__}); se usa 1,08")
+                self.avisos.append(f"Sin tipo de cambio EUR/USD ({r.__class__.__name__}); se usa {FX_DEFECTO}")
             else:
                 f, v, _, vivo_fx = r
                 fx = dict(zip(f, v))
                 fx_actual = vivo_fx.get("precio") or v[-1]
+                self.eurusd = fx_actual
         fallidos = []
         for s in self.simbolos:
             serie = None
@@ -163,8 +175,9 @@ class Mercado:
                         raise r
                     f, v, moneda, vivo = r
                     if vivo.get("precio"):
-                        vivo["precio"] = round(vivo["precio"] / _factor_eur(moneda, fx_actual), 4)
-                    serie = Serie(s, f, [round(x, 4) for x in _a_eur(f, v, moneda, fx)], moneda, "yahoo", vivo)
+                        vivo["precio"] = round(vivo["precio"] * _factor(moneda, self.moneda, fx_actual), 4)
+                    serie = Serie(s, f, [round(x, 4) for x in _a_base(f, v, moneda, fx, self.moneda)],
+                                  moneda, "yahoo", vivo)
                 except Exception as e:  # noqa: BLE001
                     if self.fuente == "yahoo":
                         raise RuntimeError(f"No se pudo descargar {s} de Yahoo: {e}") from e

@@ -71,12 +71,20 @@ class Cuenta:
         self.cargar({"cartera": {"efectivo": capital, "posiciones": {}}})
 
 
+def _convertir_cartera(c: dict, factor: float) -> dict:
+    return {"efectivo": c["efectivo"] * factor,
+            "posiciones": {s: [v[0], v[1] * factor, *v[2:]] for s, v in c["posiciones"].items()}}
+
+
 class Motor:
     def __init__(self, cfg: Config, mercado: Mercado | None = None, storage: Storage | None = None,
                  broker: Broker | None = None):
         self.cfg = cfg
         self.lock = threading.RLock()
-        self.mercado = mercado or Mercado(cfg.simbolos, cfg.fuente_precios, cfg.modo_mercado)
+        self.mercado = mercado or Mercado(cfg.simbolos, cfg.fuente_precios, cfg.modo_mercado, moneda=cfg.moneda)
+        # Capital de partida de esta cartera. Suele ser el de .env, pero tras convertir de moneda es el
+        # convertido (se guarda en la base de datos). cfg no se toca: al reiniciar se vuelve al de .env.
+        self.capital = cfg.capital_inicial
         self.storage = storage or Storage(cfg.db_path)
         self.principal = Cuenta(broker or self._broker_simulado())
         self.sombra = Cuenta(self._broker_simulado())   # cartera paralela: solo reglas
@@ -128,6 +136,14 @@ class Motor:
                         modo_guardado, self.cfg.modo_mercado)
             self.storage.borrar_todo()
             guardada = None
+        if guardada:
+            capital = self.storage.get_estado("capital_inicial")
+            if capital:
+                self.capital = float(capital)
+            moneda_guardada = self.storage.get_estado("moneda") or "EUR"   # antes todo era en euros
+            if moneda_guardada != self.cfg.moneda:
+                self._convertir_moneda(moneda_guardada)
+                guardada = self.storage.get_estado("cartera")
         if not guardada:
             self._ref_inicio = None
             self._iniciar_sombra()
@@ -153,6 +169,37 @@ class Motor:
             self._registrar_valor()
             self._guardar()
 
+    def _convertir_moneda(self, desde: str) -> None:
+        """Pasa la cartera guardada (y su historial) de `desde` a la moneda de la configuración al
+        tipo de cambio de hoy, para seguir con la misma evolución en otra moneda."""
+        fx = self.mercado.eurusd
+        if not fx:
+            from .mercado import FX_DEFECTO
+            fx = FX_DEFECTO
+            self.mercado.avisos.append(f"Conversión a {self.cfg.moneda} sin tipo de cambio real: se usó {fx}.")
+        factor = fx if (desde, self.cfg.moneda) == ("EUR", "USD") else 1 / fx
+        log.warning("Se convierte la cartera de %s a %s (x%.4f)", desde, self.cfg.moneda, factor)
+        for clave in ("cartera",):
+            c = self.storage.get_estado(clave)
+            self.storage.set_estado(clave, _convertir_cartera(c, factor))
+        sombra = self.storage.get_estado("sombra")
+        if sombra:
+            sombra["cartera"] = _convertir_cartera(sombra["cartera"], factor)
+            self.storage.set_estado("sombra", sombra)
+        stats = self.storage.get_estado("stats_sombra") or {}
+        if "comisiones" in stats:
+            stats["comisiones"] = round(stats["comisiones"] * factor, 2)
+            self.storage.set_estado("stats_sombra", stats)
+        ref = self.storage.get_estado("ref_inicio")
+        if ref:
+            self.storage.set_estado("ref_inicio", ref * factor)
+        self.storage.convertir_moneda(factor)
+        self.capital = round(self.capital * factor, 2)
+        self.storage.set_estado("capital_inicial", self.capital)
+        self.storage.set_estado("moneda", self.cfg.moneda)
+        self.storage.set_estado("conversion", {"desde": desde, "a": self.cfg.moneda, "tipo": round(fx, 4),
+                                               "fecha": horario.hora_local()})
+
     def _iniciar_sombra(self) -> None:
         self.sombra.cargar(self.principal.a_dict())
         self.sombra_desde = self.mercado.fecha
@@ -172,11 +219,14 @@ class Motor:
         self.storage.set_estado("consultas_dia", self.consultas_dia)
         self.storage.set_estado("ref_inicio", self._ref_inicio)
         self.storage.set_estado("modo_mercado", self.cfg.modo_mercado)
+        self.storage.set_estado("moneda", self.cfg.moneda)
+        self.storage.set_estado("capital_inicial", self.capital)
 
     def reiniciar(self) -> None:
         with self.lock:
             self.storage.borrar_todo()
-            self.principal.vaciar(self.cfg.capital_inicial)
+            self.capital = self.cfg.capital_inicial   # al reiniciar, el capital de .env en la moneda actual
+            self.principal.vaciar(self.capital)
             self.ciclos = 0
             self.ultima_consulta = None
             self.consultas_dia = {}
@@ -193,7 +243,7 @@ class Motor:
             return None
         if self._ref_inicio is None:
             self._ref_inicio = precios[ref]
-        return round(self.cfg.capital_inicial * precios[ref] / self._ref_inicio, 2)
+        return round(self.capital * precios[ref] / self._ref_inicio, 2)
 
     def _registrar_valor(self) -> None:
         precios = self.mercado.precios()
@@ -206,7 +256,7 @@ class Motor:
         """Si la cartera ha perdido más de PERDIDA_MAX_PCT, el agente deja de comprar (solo puede vender)."""
         precios = precios or self.mercado.precios()
         cartera = (cuenta or self.principal).cartera
-        return cartera.valor_total(precios) < self.cfg.capital_inicial * (1 - self.cfg.perdida_max)
+        return cartera.valor_total(precios) < self.capital * (1 - self.cfg.perdida_max)
 
     def indicadores(self, simbolo: str) -> dict:
         """En real, las señales salen de los cierres de días anteriores y el precio en vivo solo
@@ -317,7 +367,8 @@ class Motor:
             "fecha": self.mercado.fecha,
             "valor_total": round(cartera.valor_total(precios), 2),
             "efectivo": round(cartera.efectivo, 2),
-            "capital_inicial": self.cfg.capital_inicial,
+            "capital_inicial": self.capital,
+            "moneda": self.cfg.moneda,
             "posiciones": {
                 s: {"cantidad": round(p.cantidad, 4), "coste_medio": round(p.coste_medio, 4),
                     "valor": round(p.cantidad * precios[s], 2),
@@ -344,7 +395,8 @@ class Motor:
                 "fecha": d["fecha"],
                 "razonamiento": d["razonamiento"][:600],
                 "ejecutadas": [f"{o['accion']} {o['simbolo']} "
-                               + (f"{o['importe']:.0f} €" if o["accion"] == "compra" else f"{o['fraccion']:.0%}")
+                               + (f"{o['importe']:.0f} {self.cfg.simbolo_moneda}" if o["accion"] == "compra"
+                                  else f"{o['fraccion']:.0%}")
                                for o in d["ordenes"]],
                 "rechazadas": d["rechazos"][:5],
             })
@@ -597,18 +649,19 @@ class Motor:
                 "ultimo_ciclo": self.ultimo_ciclo,
                 "ciclos": self.ciclos,
                 "mercado_abierto": any(abiertos.values()),
-                "capital_inicial": self.cfg.capital_inicial,
+                "capital_inicial": self.capital,
+                "moneda": self.cfg.moneda,
                 "valor_total": round(total, 2),
                 "efectivo": round(cartera.efectivo, 2),
                 "invertido": round(cartera.valor_posiciones(precios), 2),
-                "rentabilidad": round(total / self.cfg.capital_inicial - 1, 4),
+                "rentabilidad": round(total / self.capital - 1, 4),
                 "referencia": hist[-1]["referencia"] if hist else None,
                 "max_drawdown": round(max_dd, 4),
                 "operaciones": self.storage.resumen_operaciones(cuenta="reglas" if reglas else "agente"),
                 "comparacion": self.comparacion(hist),
                 "carteras": {
                     n: {"valor": round(x.cartera.valor_total(precios), 2),
-                        "rentabilidad": round(x.cartera.valor_total(precios) / self.cfg.capital_inicial - 1, 4),
+                        "rentabilidad": round(x.cartera.valor_total(precios) / self.capital - 1, 4),
                         "posiciones": len(x.cartera.posiciones)}
                     for n, x in (("agente", self.principal), ("reglas", self.sombra))},
                 "posiciones": [

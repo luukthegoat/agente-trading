@@ -11,7 +11,7 @@ from .config import Config
 class Orden:
     simbolo: str
     accion: str            # compra | venta
-    importe: float = 0.0   # compras: EUR a invertir
+    importe: float = 0.0   # compras: importe a invertir (en la moneda de la cartera)
     fraccion: float = 0.0  # ventas: parte de la posición (0-1]
     motivo: str = ""
 
@@ -65,10 +65,10 @@ def validar(ordenes: list[Orden], cartera: Cartera, precios: dict[str, float], c
             hueco_efectivo = efectivo - cfg.min_efectivo * total
             importe = min(o.importe, hueco_peso, hueco_efectivo - cartera.comision(o.importe))
             if importe < cfg.orden_minima:
-                rechazos.append(f"{o.simbolo}: compra de {o.importe:.0f} € bloqueada por límites de riesgo")
+                rechazos.append(f"{o.simbolo}: compra de {o.importe:.0f} {cfg.simbolo_moneda} bloqueada por límites de riesgo")
                 continue
             if importe < o.importe - 0.5:
-                o.motivo += f" (recortada a {importe:.0f} € por límites de riesgo)"
+                o.motivo += f" (recortada a {importe:.0f} {cfg.simbolo_moneda} por límites de riesgo)"
             o.importe = round(importe, 2)
             efectivo -= o.importe + cartera.comision(o.importe)
             validas.append(o)

@@ -15,7 +15,9 @@ from .estrategia import Orden
 log = logging.getLogger(__name__)
 POSTURAS = ("comprar", "vender", "mantener", "vigilar", "evitar")
 
-SISTEMA = """Eres el gestor de una cartera SIMULADA (paper trading) con dinero ficticio en euros.
+SISTEMA = """Eres el gestor de una cartera SIMULADA (paper trading) con dinero ficticio en {NOMBRE_MONEDA}.
+Todos los precios e importes que recibes están ya en {NOMBRE_MONEDA} ({SIMBOLO}), también los de
+bolsas de otros países (p. ej. Madrid), convertidos al tipo de cambio del momento.
 Tu objetivo es hacer crecer la cartera a medio plazo controlando el riesgo.
 Las órdenes se ejecutan al precio real del momento, aunque el dinero sea ficticio.
 Recibes, para cada valor, indicadores técnicos calculados con los cierres diarios de días
@@ -29,8 +31,8 @@ hace falta operar en cada consulta. Decide qué comprar o vender ahora.
 Reglas que el sistema aplicará de todos modos (no hace falta que las repitas):
 - Máximo 25 % del valor total en un solo valor; al menos 10 % en efectivo.
 - Stop-loss automático al -8 % y take-profit parcial al +20 % sobre el coste medio.
-- Comisión de 0,1 % con un mínimo de 1 € por operación: evita operaciones pequeñas o
-  muy frecuentes, porque con una cartera de unos 1000 € las comisiones pesan.
+- Comisión de 0,1 % con un mínimo de 1 {SIMBOLO} por operación: evita operaciones pequeñas o
+  muy frecuentes, porque con una cartera de unos 1000 {SIMBOLO} las comisiones pesan.
 - Los valores de "en_enfriamiento" se vendieron hace poco: evita recomprarlos ya.
 - Solo recibes indicadores de los valores cuya bolsa está abierta ahora; los de
   "mercado_cerrado" no se pueden negociar en este momento.
@@ -94,11 +96,11 @@ ESQUEMA = {
                 "properties": {
                     "simbolo": {"type": "string"},
                     "accion": {"type": "string", "enum": ["compra", "venta"]},
-                    "importe_eur": {"type": "number", "description": "Solo compras: euros a invertir"},
+                    "importe": {"type": "number", "description": "Solo compras: importe a invertir, en la moneda de la cartera"},
                     "fraccion": {"type": "number", "description": "Solo ventas: parte de la posición, de 0 a 1"},
                     "motivo": {"type": "string"},
                 },
-                "required": ["simbolo", "accion", "importe_eur", "fraccion", "motivo"],
+                "required": ["simbolo", "accion", "importe", "fraccion", "motivo"],
                 "additionalProperties": False,
             },
         },
@@ -117,6 +119,7 @@ class AgenteClaude:
         self._anthropic = anthropic
         self.cliente = anthropic.Anthropic()
         self.modelo = cfg.modelo
+        self.sistema = sistema(cfg)
         self.valoraciones: list[dict] = []   # opinión sobre cada valor en la última decisión
 
     def decidir(self, contexto: dict, cartera: Cartera, cfg: Config) -> tuple[list[Orden], str]:
@@ -124,7 +127,7 @@ class AgenteClaude:
         resp = self.cliente.messages.create(
             model=self.modelo,
             max_tokens=4000,
-            system=SISTEMA,
+            system=self.sistema,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": ESQUEMA}},
             messages=[{"role": "user", "content": f"Estado de la sesión {contexto['fecha']}:\n{datos}"}],
         )
@@ -141,13 +144,19 @@ class AgenteClaude:
             ordenes.append(Orden(
                 simbolo=s,
                 accion=o.get("accion", ""),
-                importe=max(0.0, float(o.get("importe_eur") or 0)),
+                importe=max(0.0, float(o.get("importe") or o.get("importe_eur") or 0)),
                 fraccion=float(o.get("fraccion") or 0),
                 motivo=str(o.get("motivo", ""))[:300],
             ))
         conocidos = validos | set(contexto.get("mercado_cerrado") or []) | set(contexto.get("posiciones") or [])
         self.valoraciones = limpiar_valoraciones(data.get("valoraciones") or [], conocidos)
         return ordenes, str(data.get("razonamiento", ""))[:1500]
+
+
+def sistema(cfg: Config) -> str:
+    """Instrucciones con la moneda de la cartera."""
+    nombre = "dólares estadounidenses" if cfg.moneda == "USD" else "euros"
+    return (SISTEMA.replace("{NOMBRE_MONEDA}", nombre).replace("{SIMBOLO}", cfg.simbolo_moneda))
 
 
 def limpiar_valoraciones(valoraciones: list, conocidos: set[str]) -> list[dict]:

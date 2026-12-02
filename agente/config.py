@@ -25,6 +25,7 @@ class Config:
     fuente_precios: str = "auto"      # auto | yahoo | sintetico
     modo_mercado: str = "real"        # real | replay
     modo_decision: str = "auto"       # auto | claude | reglas
+    moneda: str = "USD"               # moneda de la cartera y de todos los precios: USD | EUR
     modelo: str = "claude-haiku-5-5"
     claude_cada: int = 5              # solo en modo "ciclos"
     claude_modo: str = "eventos"      # eventos (cuando hay novedades) | ciclos (cada claude_cada ciclos)
@@ -43,10 +44,14 @@ class Config:
     min_efectivo: float = 0.10        # mantener al menos 10 % en efectivo
     stop_loss: float = 0.08           # vender si cae 8 % bajo el coste medio
     take_profit: float = 0.20         # vender la mitad si sube 20 %
-    orden_minima: float = 25.0        # no operar por menos de 25 €
+    orden_minima: float = 25.0        # no operar por menos de 25 (en la moneda de la cartera)
     perdida_max: float = 0.25         # freno: con -25 % sobre el capital inicial solo se permite vender
     max_ops_dia: int = 4              # máx. operaciones al día del decisor (stop-loss y take-profit aparte)
     min_dias_posicion: int = 3        # días mínimos en cartera antes de que el decisor pueda vender
+
+    @property
+    def simbolo_moneda(self) -> str:
+        return "$" if self.moneda == "USD" else "€"
 
     @property
     def usa_claude(self) -> bool:
@@ -67,6 +72,9 @@ class Config:
         c.fuente_precios = e("FUENTE_PRECIOS", c.fuente_precios).lower()
         c.modo_mercado = e("MODO_MERCADO", c.modo_mercado).lower()
         c.modo_decision = e("MODO_DECISION", c.modo_decision).lower()
+        c.moneda = (e("MONEDA") or c.moneda).upper()
+        if c.moneda not in ("USD", "EUR"):
+            c.moneda = "USD"
         c.modelo = e("MODELO", c.modelo)
         c.claude_cada = max(1, int(e("CLAUDE_CADA", c.claude_cada)))
         c.claude_modo = (e("CLAUDE_MODO") or c.claude_modo).lower()

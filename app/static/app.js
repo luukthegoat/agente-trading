@@ -1,5 +1,7 @@
 const $ = (s) => document.querySelector(s);
-const eur = (v) => v == null ? "–" : v.toLocaleString("es-ES", { style: "currency", currency: "EUR" });
+let moneda = "USD";   // moneda de la cartera (la manda el servidor)
+const dinero = (v) => v == null ? "–" : v.toLocaleString("es-ES", { style: "currency", currency: moneda, currencyDisplay: "narrowSymbol" });
+const simbolo = () => moneda === "USD" ? "$" : "€";
 const pct = (v) => v == null ? "–" : (v >= 0 ? "+" : "") + (v * 100).toFixed(2).replace(".", ",") + " %";
 const signo = (v) => v == null ? "" : v >= 0 ? "pos" : "neg";
 const num = (v, d = 2) => v == null ? "–" : v.toLocaleString("es-ES", { maximumFractionDigits: d });
@@ -76,11 +78,11 @@ function pintarKPIs(e) {
   } else {
     est.className = "estado"; est.textContent = "Histórico"; est.title = "";
   }
-  $("#k-valor").textContent = eur(e.valor_total);
-  $("#k-rent").innerHTML = `<span class="${signo(e.rentabilidad)}">${pct(e.rentabilidad)}</span> desde ${eur(e.capital_inicial)}`;
-  $("#k-efectivo").textContent = eur(e.efectivo);
-  $("#k-invertido").textContent = `Invertido: ${eur(e.invertido)}`;
-  $("#k-ref").textContent = eur(e.referencia);
+  $("#k-valor").textContent = dinero(e.valor_total);
+  $("#k-rent").innerHTML = `<span class="${signo(e.rentabilidad)}">${pct(e.rentabilidad)}</span> desde ${dinero(e.capital_inicial)}`;
+  $("#k-efectivo").textContent = dinero(e.efectivo);
+  $("#k-invertido").textContent = `Invertido: ${dinero(e.invertido)}`;
+  $("#k-ref").textContent = dinero(e.referencia);
   const vs = e.referencia ? e.valor_total / e.referencia - 1 : null;
   $("#k-vsref").innerHTML = `Agente vs índice: <span class="${signo(vs)}">${pct(vs)}</span>`;
   $("#k-dd").innerHTML = `<span class="neg">${pct(e.max_drawdown)}</span>`;
@@ -90,7 +92,7 @@ function pintarKPIs(e) {
   const o = e.operaciones;
   $("#k-ops").textContent = o.n;
   const acierto = o.cerradas ? Math.round(o.ganadoras / o.cerradas * 100) + " % ganadoras" : "sin ventas aún";
-  $("#k-com").textContent = `Comisiones ${eur(o.comisiones)} · ${acierto}`;
+  $("#k-com").textContent = `Comisiones ${dinero(o.comisiones)} · ${acierto}`;
   $("#avisos").innerHTML = (e.avisos || []).map((a) => `<div>⚠ ${esc(a)}</div>`).join("")
     + (e.fin_historico ? "<div>Fin del histórico: pulsa Reiniciar para volver a empezar.</div>" : "");
   const bc = $("#btn-claude");
@@ -132,7 +134,7 @@ setInterval(pintarCuentaAtras, 1000);
 
 function pintarPestanas(e) {
   for (const [n, c] of Object.entries(e.carteras || {})) {
-    $(`#p-${n}-valor`).textContent = eur(c.valor);
+    $(`#p-${n}-valor`).textContent = dinero(c.valor);
     $(`#p-${n}-rent`).innerHTML = `<span class="${signo(c.rentabilidad)}">${pct(c.rentabilidad)}</span> · ${c.posiciones} posiciones`;
   }
   $("#p-agente-dec").textContent = e.config.decisor === "claude" ? "(Claude)" : "(reglas: Claude no conectado)";
@@ -162,7 +164,7 @@ function pintarComparacion(e) {
   $("#t-comp tbody").innerHTML = filas.map(([n, m]) => `<tr><td>${n}</td>
     <td class="${signo(m.rentabilidad)}">${pct(m.rentabilidad)}</td><td class="neg">${pct(m.max_drawdown)}</td>
     <td>${m.volatilidad == null ? "–" : pct(m.volatilidad).replace("+", "")}</td><td>${sharpe(m.sharpe)}</td>
-    <td>${m.operaciones ?? "–"}</td><td>${m.comisiones == null ? "–" : eur(m.comisiones)}</td></tr>`).join("");
+    <td>${m.operaciones ?? "–"}</td><td>${m.comisiones == null ? "–" : dinero(m.comisiones)}</td></tr>`).join("");
   const dias = c.agente.dias;
   $("#comp-nota").textContent = (c.claude_activo
       ? "Misma cartera de partida y mismos precios; la única diferencia es quién decide."
@@ -174,7 +176,7 @@ function pintarComparacion(e) {
 function pintarPosiciones(e) {
   $("#t-pos tbody").innerHTML = e.posiciones.length ? e.posiciones.map((p) => `
     <tr><td>${esc(p.simbolo)}</td><td>${num(p.cantidad, 4)}</td><td>${num(p.coste_medio)}</td><td>${num(p.precio)}</td>
-    <td>${eur(p.valor)}</td><td class="${signo(p.pnl)}">${eur(p.pnl)} (${pct(p.rentabilidad)})</td></tr>`).join("")
+    <td>${dinero(p.valor)}</td><td class="${signo(p.pnl)}">${dinero(p.pnl)} (${pct(p.rentabilidad)})</td></tr>`).join("")
     : `<tr><td colspan="6" style="text-align:center;color:var(--suave)">Todo en efectivo</td></tr>`;
   const etiquetas = ["Efectivo", ...e.posiciones.map((p) => p.simbolo)];
   const datos = [e.efectivo, ...e.posiciones.map((p) => p.valor)];
@@ -234,10 +236,10 @@ async function pintarGrafico() {
         maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false },
         scales: {
           x: { ticks: { color: css("--suave"), maxTicksLimit: 8 }, grid: { display: false } },
-          y: { ticks: { color: css("--suave"), callback: (v) => v + " €" }, grid: { color: css("--borde") } },
+          y: { ticks: { color: css("--suave"), callback: (v) => v + " " + simbolo() }, grid: { color: css("--borde") } },
         },
         plugins: { legend: { labels: { color: css("--texto") } },
-          tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${eur(c.parsed.y)}` } } },
+          tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${dinero(c.parsed.y)}` } } },
       },
     });
   } else {
@@ -258,7 +260,7 @@ const estrellas = (n) => n ? "★".repeat(n) + "☆".repeat(5 - n) : "–";
 function accionesDecision(x) {
   const filas = x.ordenes.map((o) => {
     const compra = o.accion === "compra";
-    const cuanto = compra ? eur(o.importe) : (o.fraccion >= 1 ? "toda la posición" : Math.round(o.fraccion * 100) + " %");
+    const cuanto = compra ? dinero(o.importe) : (o.fraccion >= 1 ? "toda la posición" : Math.round(o.fraccion * 100) + " %");
     return `<li class="accion"><span class="chip ${compra ? "pos" : "neg"}">${compra ? "Compra" : "Venta"}</span>
       <strong>${esc(o.simbolo)}</strong> <span class="meta">${cuanto}</span><div class="porque">${esc(o.motivo || "Sin explicación")}</div></li>`;
   });
@@ -309,13 +311,14 @@ async function pintarOperaciones() {
   const ops = await api(`/api/operaciones?limite=100&cuenta=${cuenta}`);
   $("#t-ops tbody").innerHTML = ops.map((o) => `
     <tr><td>${esc(o.fecha)}</td><td class="${o.accion === "compra" ? "pos" : "neg"}">${o.accion}</td><td>${esc(o.simbolo)}</td>
-    <td>${eur(o.importe)}</td><td>${eur(o.comision)}</td><td class="${signo(o.pnl)}">${o.pnl == null ? "–" : eur(o.pnl)}</td>
+    <td>${dinero(o.importe)}</td><td>${dinero(o.comision)}</td><td class="${signo(o.pnl)}">${o.pnl == null ? "–" : dinero(o.pnl)}</td>
     <td>${esc(o.decisor)}</td><td class="motivo">${esc(o.motivo)}</td></tr>`).join("");
 }
 
 async function refrescar() {
   try {
     const e = await api(`/api/estado?cuenta=${cuenta}`);
+    moneda = e.moneda || "USD";
     pintarPestanas(e);
     atras = { e, recibido: Date.now() };
     pintarCuentaAtras();

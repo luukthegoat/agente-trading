@@ -1,6 +1,6 @@
 # Agente de trading (dinero ficticio, precios reales)
 
-Agente de IA que gestiona una cartera **ficticia** de **1000 €** comprando y vendiendo al
+Agente de IA que gestiona una cartera **ficticia** de **1000 $** comprando y vendiendo al
 **precio real del momento** (Yahoo Finance), con un panel web para ver qué hace y por qué.
 Está pensado como paso previo a conectar un broker: la ejecución va en un módulo aparte.
 
@@ -13,7 +13,9 @@ Con el piloto automático, cada 5 minutos el agente:
 
 1. **Comprueba qué bolsas están abiertas** (Madrid 9:00–17:30, Nueva York 15:30–22:00, hora
    española; los festivos los detecta con la sesión que informa Yahoo). Si todo está cerrado, espera.
-2. **Lee el mercado**: precio en vivo y cierres diarios de cada valor, convertidos a euros.
+2. **Lee el mercado**: precio en vivo y cierres diarios de cada valor, convertidos a dólares (los de Madrid, al tipo de cambio EUR/USD del día).
+   `MONEDA=EUR` lo deja todo en euros. Al cambiar de moneda, la cartera guardada y su historial
+   se convierten al tipo de cambio de ese momento.
    En modo real **nunca opera con precios inventados**: si Yahoo no responde, no negocia ese valor.
 3. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad. Se calculan con los
    **cierres de días anteriores**, así que no cambian durante la sesión; el precio en vivo solo se usa
@@ -52,7 +54,7 @@ Con el piloto automático, cada 5 minutos el agente:
 6. **Recuerda**: a Claude se le pasan sus últimas 5 decisiones (lo ejecutado y lo rechazado) y las
    últimas 10 operaciones, para que siga un plan en vez de empezar de cero en cada turno.
 7. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
-   comisión (0,1 %, mínimo 1 €). Todo queda en SQLite (`trading.db`).
+   comisión (0,1 %, mínimo 1 $). Todo queda en SQLite (`trading.db`).
 8. **Compara**: en paralelo lleva una segunda cartera que parte del mismo punto y con los mismos
    precios y límites, pero que **solo sigue las reglas**. El panel muestra para el agente, esa cartera
    y el SPY la rentabilidad, la caída máxima, la volatilidad, el Sharpe, las operaciones y las
@@ -104,7 +106,7 @@ python -m unittest discover tests -v                    # tests
 ## El panel
 
 - Valor de la cartera, rentabilidad, efectivo y máxima caída.
-- Comparación con «comprar y mantener» el S&P 500 (SPY) con los mismos 1000 €.
+- Comparación con «comprar y mantener» el S&P 500 (SPY) con el mismo capital.
 - **¿Aporta algo Claude?**: el agente frente a la cartera paralela de solo reglas y al SPY.
 - **Dos pestañas, una por cartera**: «🧠 Agente» y «📐 Solo reglas». Cada una muestra su valor,
   posiciones, razonamientos y operaciones; las dos deciden por su cuenta con los mismos precios.
@@ -131,7 +133,7 @@ python -m unittest discover tests -v                    # tests
 | GET | `/api/oportunidades?cuenta=agente` | Última opinión del decisor sobre cada valor |
 | POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
-| POST | `/api/reiniciar` | Vuelve a 1000 € |
+| POST | `/api/reiniciar` | Vuelve a 1000 $ |
 | POST | `/api/ajustes` | `{"modelo": "claude-sonnet-5-5", "claude_modo": "eventos"}` (o `"ciclos"` con `"claude_cada": 3`): guarda en `.env` y aplica sin reiniciar |
 
 ## Estructura
@@ -139,7 +141,7 @@ python -m unittest discover tests -v                    # tests
 ```
 agente/
 ├── config.py         # variables de entorno
-├── mercado.py        # Yahoo Finance / sintético, conversión a EUR, replay
+├── mercado.py        # Yahoo Finance / sintético, conversión a USD/EUR, replay
 ├── indicadores.py    # SMA, RSI, momentum, volatilidad
 ├── cartera.py        # efectivo, posiciones fraccionadas, comisiones
 ├── horario.py        # bolsas abiertas/cerradas

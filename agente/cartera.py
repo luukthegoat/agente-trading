@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 @dataclass
 class Posicion:
     cantidad: float
-    coste_medio: float  # EUR por acción, comisiones incluidas
+    coste_medio: float  # por acción, en la moneda de la cartera, comisiones incluidas
     parcial: bool = False  # ya se recogió beneficio parcial en esta posición
 
 

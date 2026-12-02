@@ -205,7 +205,7 @@ class TestMemoriaYComparacion(unittest.TestCase):
         mem = vistos[1]["memoria"]
         self.assertIn("Plan: mantener una semana", mem["tus_decisiones_recientes"][0]["razonamiento"])
         self.assertEqual(vistos[1]["motivo_consulta"], ["nueva sesión"])
-        self.assertEqual(mem["tus_decisiones_recientes"][0]["ejecutadas"], [f"compra {s} 100 €"])
+        self.assertEqual(mem["tus_decisiones_recientes"][0]["ejecutadas"], [f"compra {s} 100 $"])
         self.assertEqual(mem["operaciones_recientes"][0]["simbolo"], s)
         self.assertIn("dias_en_cartera", vistos[1]["posiciones"][s])
 
@@ -830,3 +830,72 @@ class TestValoraciones(unittest.TestCase):
             m.ciclo()
         self.assertTrue(m.storage.ultimas_valoraciones("reglas"))
         self.assertTrue(all(x["postura"] for x in m.oportunidades("reglas")))
+
+
+class TestMoneda(unittest.TestCase):
+    """Todo en dólares; una cartera guardada en euros se convierte una sola vez al cambio del día."""
+
+    def test_factores(self):
+        from agente.mercado import _a_base, _factor
+        self.assertEqual(_factor("USD", "USD", 1.16), 1.0)
+        self.assertAlmostEqual(_factor("EUR", "USD", 1.16), 1.16)
+        self.assertAlmostEqual(_factor("USD", "EUR", 1.16), 1 / 1.16)
+        self.assertEqual(_a_base(["d1", "d2"], [10.0, 10.0], "EUR", {"d1": 1.1, "d2": 1.2}, "USD"), [11.0, 12.0])
+
+    def test_precios_de_madrid_en_dolares(self):
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=_yahoo_falso()):
+            mk = Mercado(["AAPL", "SAN.MC"], fuente="auto", modo="real", moneda="USD")
+            mk.cargar()
+        vivo = _respuesta_yahoo()["chart"]["result"][0]["meta"]["regularMarketPrice"]
+        self.assertAlmostEqual(mk.precios()["AAPL"], vivo, places=2)                 # ya en dólares
+        self.assertAlmostEqual(mk.precios()["SAN.MC"], vivo * 1.10 * 1.01, places=2)  # euros x EURUSD
+
+    def test_convierte_cartera_guardada_en_euros(self):
+        tmp = tempfile.mkdtemp()
+        cfg = cfg_test()
+        cfg.db_path = os.path.join(tmp, "t.db")
+        cfg.moneda = "EUR"
+        m = Motor(cfg)
+        for _ in range(40):
+            m.ciclo()
+        self.assertTrue(m.cartera.posiciones, "la prueba necesita alguna posición")
+        antes = m.cartera.a_dict()
+        hist = m.storage.historial()[-1]
+        ops = m.storage.operaciones(5)
+        m.storage.con.close()
+
+        cfg2 = cfg_test()
+        cfg2.db_path = cfg.db_path
+        cfg2.moneda = "USD"
+        with mock.patch.object(Mercado, "cargar", _cargar_con_fx):
+            m2 = Motor(cfg2)
+        f = 1.16
+        self.assertAlmostEqual(m2.cartera.efectivo, antes["efectivo"] * f, places=4)
+        for s_, (cant, coste, *_r) in antes["posiciones"].items():
+            self.assertAlmostEqual(m2.cartera.posiciones[s_].coste_medio, coste * f, places=4)
+            self.assertAlmostEqual(m2.cartera.posiciones[s_].cantidad, cant)
+        self.assertAlmostEqual(m2.capital, 1160.0)
+        mismo_dia = [h for h in m2.storage.historial() if h["fecha"] == hist["fecha"]][0]
+        self.assertAlmostEqual(mismo_dia["valor"], hist["valor"] * f, places=2)
+        self.assertAlmostEqual(m2.storage.operaciones(5)[0]["importe"], ops[0]["importe"] * f, places=2)
+        self.assertEqual(m2.storage.get_estado("moneda"), "USD")
+        self.assertEqual(m2.resumen()["moneda"], "USD")
+        efectivo = m2.cartera.efectivo
+        m2.storage.con.close()
+
+        # Al volver a arrancar ya no se convierte otra vez
+        with mock.patch.object(Mercado, "cargar", _cargar_con_fx):
+            m3 = Motor(cfg2)
+        self.assertAlmostEqual(m3.cartera.efectivo, efectivo)
+        self.assertAlmostEqual(m3.capital, 1160.0)
+        # Reiniciar vuelve al capital de .env, ya en dólares
+        m3.reiniciar()
+        self.assertEqual(m3.cartera.efectivo, 1000)
+
+
+_cargar_original = Mercado.cargar
+
+
+def _cargar_con_fx(self, rango="1y"):
+    _cargar_original(self, rango)
+    self.eurusd = 1.16

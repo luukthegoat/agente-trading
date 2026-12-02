@@ -32,13 +32,14 @@ def main() -> None:
             print("Fin del histórico.")
             break
     r = motor.resumen()
+    m = cfg.simbolo_moneda
     print(f"\nFecha simulada: {r['fecha']}  ·  ciclos: {r['ciclos']}  ·  decisor: {r['config']['decisor']}")
-    print(f"Valor: {r['valor_total']:.2f} €  ({r['rentabilidad']:+.2%})  ·  efectivo: {r['efectivo']:.2f} €"
-          f"  ·  referencia SPY: {r['referencia']} €  ·  máx. caída: {r['max_drawdown']:.2%}")
+    print(f"Valor: {r['valor_total']:.2f} {m}  ({r['rentabilidad']:+.2%})  ·  efectivo: {r['efectivo']:.2f} {m}"
+          f"  ·  referencia SPY: {r['referencia']} {m}  ·  máx. caída: {r['max_drawdown']:.2%}")
     for p in r["posiciones"]:
-        print(f"  {p['simbolo']:8} {p['cantidad']:>10.4f}  valor {p['valor']:>8.2f} €  {p['rentabilidad']:+.2%}")
+        print(f"  {p['simbolo']:8} {p['cantidad']:>10.4f}  valor {p['valor']:>8.2f} {m}  {p['rentabilidad']:+.2%}")
     o = r["operaciones"]
-    print(f"Operaciones: {o['n']}  ·  comisiones: {o['comisiones']:.2f} €  ·  P&L realizado: {o['pnl_realizado']:.2f} €")
+    print(f"Operaciones: {o['n']}  ·  comisiones: {o['comisiones']:.2f} {m}  ·  P&L realizado: {o['pnl_realizado']:.2f} {m}")
 
 
 if __name__ == "__main__":

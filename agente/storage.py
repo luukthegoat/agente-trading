@@ -71,6 +71,23 @@ class Storage:
                  json.dumps(rechazos, ensure_ascii=False), cuenta,
                  json.dumps(valoraciones or [], ensure_ascii=False)))
 
+    def convertir_moneda(self, factor: float) -> None:
+        """Pasa a otra moneda todo lo guardado en importes (historial, operaciones, órdenes de las
+        decisiones) multiplicándolo por `factor`. Los textos ya escritos no se tocan."""
+        with self.lock, self.con:
+            self.con.execute("UPDATE historial SET valor = valor * ?, efectivo = efectivo * ?, invertido = invertido * ?,"
+                             " referencia = referencia * ?, valor_reglas = valor_reglas * ?", (factor,) * 5)
+            self.con.execute("UPDATE operaciones SET precio = precio * ?, importe = importe * ?,"
+                             " comision = comision * ?, pnl = pnl * ?", (factor,) * 4)
+            filas = self.con.execute("SELECT id, ordenes FROM decisiones").fetchall()
+            for f in filas:
+                ordenes = json.loads(f["ordenes"])
+                for o in ordenes:
+                    if isinstance(o, dict) and isinstance(o.get("importe"), (int, float)):
+                        o["importe"] = round(o["importe"] * factor, 2)
+                self.con.execute("UPDATE decisiones SET ordenes = ? WHERE id = ?",
+                                 (json.dumps(ordenes, ensure_ascii=False), f["id"]))
+
     def ultimas_valoraciones(self, cuenta: str = "agente", buscar: int = 200) -> dict[str, dict]:
         """La valoración más reciente de cada valor (con la fecha y el decisor que la dio)."""
         res: dict[str, dict] = {}
