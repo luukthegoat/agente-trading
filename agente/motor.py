@@ -11,7 +11,7 @@ import threading
 from dataclasses import asdict
 from datetime import date, datetime
 
-from . import indicadores
+from . import horario, indicadores
 from .broker import Broker, BrokerSimulado
 from .cartera import Cartera, Operacion
 from .config import Config
@@ -337,7 +337,7 @@ class Motor:
     def memoria(self) -> dict:
         """Lo que Claude decidió y lo que pasó en la cartera hace poco, para que siga un plan coherente."""
         decisiones = []
-        for d in reversed(self.storage.decisiones(MEMORIA_DECISIONES, decisor="claude")):
+        for d in reversed(self.storage.decisiones(MEMORIA_DECISIONES, decisor="claude", cuenta="agente")):
             decisiones.append({
                 "fecha": d["fecha"],
                 "razonamiento": d["razonamiento"][:600],
@@ -349,7 +349,7 @@ class Motor:
         operaciones = [{"fecha": o["fecha"], "simbolo": o["simbolo"], "accion": o["accion"],
                         "importe": round(o["importe"], 2), "precio": round(o["precio"], 2),
                         "pnl": o["pnl"], "decidio": o["decisor"], "motivo": (o["motivo"] or "")[:150]}
-                       for o in reversed(self.storage.operaciones(MEMORIA_OPERACIONES))]
+                       for o in reversed(self.storage.operaciones(MEMORIA_OPERACIONES, cuenta="agente"))]
         return {"tus_decisiones_recientes": decisiones, "operaciones_recientes": operaciones}
 
     # ---------------------------------------------------------------- ciclo
@@ -409,13 +409,17 @@ class Motor:
         """La cartera paralela decide siempre con reglas, con los mismos precios y límites."""
         ctx = self.contexto(abiertos, self.sombra, ind)
         try:
-            propuestas, _ = self.reglas_sombra.decidir(ctx, self.sombra.cartera, self.cfg)
+            propuestas, razonamiento = self.reglas_sombra.decidir(ctx, self.sombra.cartera, self.cfg)
         except Exception:  # noqa: BLE001 - la comparación nunca debe parar al agente
             log.exception("Fallo en la cartera paralela")
             return
-        _, _, ops = self._operar(self.sombra, propuestas, "reglas", ctx, precios, abiertos)
+        ejecutadas, rechazos, ops = self._operar(self.sombra, propuestas, "reglas", ctx, precios, abiertos)
+        if ejecutadas or rechazos or self.ciclos % 10 == 0:
+            self.storage.guardar_decision(self.mercado.fecha, "reglas", razonamiento, ejecutadas, rechazos,
+                                          cuenta="reglas")
         s = self.stats_sombra
         for op in ops:
+            self.storage.guardar_operacion(op, cuenta="reglas")
             s["n"] = s.get("n", 0) + 1
             s["comisiones"] = round(s.get("comisiones", 0) + op.comision, 2)
             if op.pnl is not None:
@@ -466,7 +470,7 @@ class Motor:
 
             ejecutadas, rechazos, ops = self._operar(self.principal, propuestas, nombre_decisor, ctx, precios, abiertos)
             for op in ops:
-                self.storage.guardar_operacion(op)
+                self.storage.guardar_operacion(op, cuenta="agente")
             if ejecutadas or rechazos or turno_claude or (decisor is self.reglas and self.ciclos % 10 == 0):
                 self.storage.guardar_decision(fecha, nombre_decisor,
                                               razonamiento or "Sin turno del decisor: solo límites de riesgo.",
@@ -477,12 +481,31 @@ class Motor:
             return {"ok": True, "fecha": fecha, "operaciones": len(ejecutadas)}
 
     # ---------------------------------------------------------------- vista
+    def cuenta_atras(self, mercado_abierto: bool) -> dict:
+        """Lo que está programado (las operaciones no lo están: dependen de lo que vea el decisor)."""
+        res: dict = {"proxima_apertura": None, "claude_revision_seg": None, "claude_en_ciclos": None}
+        if self.cfg.modo_mercado == "real" and not mercado_abierto:
+            pa = horario.proxima_apertura(self.mercado.simbolos)
+            if pa:
+                dias = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+                local = pa[1].astimezone(horario.ZONA_LOCAL)
+                res["proxima_apertura"] = {"bolsa": pa[0], "hora": f"{dias[local.weekday()]} {local:%H:%M}",
+                                           "seg": max(0, int((pa[1] - datetime.now(pa[1].tzinfo)).total_seconds()))}
+        u = self.ultima_consulta
+        if self.cfg.usa_claude and u:
+            if self.cfg.claude_modo == "ciclos":
+                res["claude_en_ciclos"] = max(1, self.cfg.claude_cada - (self.ciclos - u["ciclo"]))
+            elif self.cfg.claude_latido_min and self.cfg.modo_mercado == "real":
+                transcurrido = _minutos_entre(u["fecha"], horario.hora_local())
+                res["claude_revision_seg"] = max(0, int((self.cfg.claude_latido_min - transcurrido) * 60))
+        return res
+
     def comparacion(self, hist: list[dict] | None = None) -> dict:
         """Agente frente a la cartera paralela de solo reglas y al SPY, desde que existe la paralela."""
         hist = hist if hist is not None else self.storage.historial()
         filas = [h for h in hist if h.get("valor_reglas") is not None]
         desde = filas[0]["fecha"] if filas else self.sombra_desde
-        ops = self.storage.resumen_operaciones(desde)
+        ops = self.storage.resumen_operaciones(desde, cuenta="agente")
         s = self.stats_sombra
         return {
             "desde": desde,
@@ -495,46 +518,58 @@ class Motor:
                     "operaciones": None, "comisiones": None},
         }
 
-    def resumen(self) -> dict:
+    def resumen(self, cuenta: str = "agente") -> dict:
+        """Estado para el panel. `cuenta`: "agente" (la principal) o "reglas" (la paralela)."""
         with self.lock:
+            reglas = cuenta == "reglas"
+            c = self.sombra if reglas else self.principal
+            cartera = c.cartera
             precios = self.mercado.precios()
-            total = self.cartera.valor_total(precios)
+            total = cartera.valor_total(precios)
             hist = self.storage.historial()
             pico, max_dd = 0.0, 0.0
             for h in hist:
-                pico = max(pico, h["valor"])
-                max_dd = min(max_dd, h["valor"] / pico - 1 if pico else 0)
+                # Antes de existir la paralela, las dos carteras eran la misma
+                v = (h["valor_reglas"] if h.get("valor_reglas") is not None else h["valor"]) if reglas else h["valor"]
+                pico = max(pico, v)
+                max_dd = min(max_dd, v / pico - 1 if pico else 0)
             abiertos = self.mercado.abiertos()
             ctx_ind = {s: self.indicadores(s) for s in self.mercado.simbolos}
             avisos = list(self.mercado.avisos[:10])
-            if self.freno_activo(precios):
+            if self.freno_activo(precios, c):
                 avisos.append(f"Freno de pérdidas activo: la cartera ha caído más de un "
                               f"{self.cfg.perdida_max:.0%}. El agente solo puede vender.")
-            if self.error_claude:
+            if self.error_claude and not reglas:
                 avisos.append(self.error_claude)
-            if self.limite_consultas:
+            if self.limite_consultas and not reglas:
                 avisos.append(f"Claude ya ha decidido {self.cfg.claude_max_dia} veces hoy (CLAUDE_MAX_DIA): "
                               "hasta mañana solo actúan los límites de riesgo.")
             return {
+                "cuenta": "reglas" if reglas else "agente",
                 "fecha": self.mercado.fecha,
                 "ultimo_ciclo": self.ultimo_ciclo,
                 "ciclos": self.ciclos,
                 "mercado_abierto": any(abiertos.values()),
                 "capital_inicial": self.cfg.capital_inicial,
                 "valor_total": round(total, 2),
-                "efectivo": round(self.cartera.efectivo, 2),
-                "invertido": round(self.cartera.valor_posiciones(precios), 2),
+                "efectivo": round(cartera.efectivo, 2),
+                "invertido": round(cartera.valor_posiciones(precios), 2),
                 "rentabilidad": round(total / self.cfg.capital_inicial - 1, 4),
                 "referencia": hist[-1]["referencia"] if hist else None,
                 "max_drawdown": round(max_dd, 4),
-                "operaciones": self.storage.resumen_operaciones(),
+                "operaciones": self.storage.resumen_operaciones(cuenta="reglas" if reglas else "agente"),
                 "comparacion": self.comparacion(hist),
+                "carteras": {
+                    n: {"valor": round(x.cartera.valor_total(precios), 2),
+                        "rentabilidad": round(x.cartera.valor_total(precios) / self.cfg.capital_inicial - 1, 4),
+                        "posiciones": len(x.cartera.posiciones)}
+                    for n, x in (("agente", self.principal), ("reglas", self.sombra))},
                 "posiciones": [
                     {"simbolo": s, "cantidad": round(p.cantidad, 4), "coste_medio": round(p.coste_medio, 2),
                      "precio": round(precios[s], 2), "valor": round(p.cantidad * precios[s], 2),
                      "pnl": round(p.cantidad * (precios[s] - p.coste_medio), 2),
                      "rentabilidad": round(precios[s] / p.coste_medio - 1, 4)}
-                    for s, p in sorted(self.cartera.posiciones.items())],
+                    for s, p in sorted(cartera.posiciones.items())],
                 "mercado": [{"simbolo": s, "fuente": self.mercado.fuentes()[s], "abierto": abiertos[s],
                              "hora": self.mercado.hora_cotizacion(s), **ctx_ind[s]}
                             for s in self.mercado.simbolos],
@@ -550,6 +585,7 @@ class Motor:
                     "max_peso_posicion": self.cfg.max_peso_posicion, "min_efectivo": self.cfg.min_efectivo,
                     "perdida_max": self.cfg.perdida_max,
                 },
+                "cuenta_atras": self.cuenta_atras(any(abiertos.values())),
                 "fin_historico": self.mercado.agotado,
                 "avisos": avisos,
             }

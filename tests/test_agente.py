@@ -219,6 +219,19 @@ class TestMemoriaYComparacion(unittest.TestCase):
         self.assertEqual(c["agente"]["rentabilidad"], 0)
         self.assertIsNotNone(c["reglas"]["sharpe"])
         self.assertEqual(c["reglas"]["operaciones"], m.stats_sombra["n"])
+        # Cada cartera tiene sus propias operaciones, decisiones y resumen
+        ops_reglas = m.storage.operaciones(cuenta="reglas")
+        self.assertEqual(len(ops_reglas), m.stats_sombra["n"])
+        self.assertTrue(all(o["decisor"] in ("reglas", "riesgo") for o in ops_reglas))
+        self.assertTrue(m.storage.decisiones(cuenta="reglas"))
+        self.assertTrue(all(d["decisor"] == "claude" for d in m.storage.decisiones(cuenta="agente")))
+        self.assertEqual(m.memoria()["operaciones_recientes"], [])   # Claude no ve las de las reglas
+        r = m.resumen("reglas")
+        self.assertEqual(r["cuenta"], "reglas")
+        self.assertAlmostEqual(r["efectivo"], round(m.sombra.cartera.efectivo, 2))
+        self.assertEqual(r["operaciones"]["n"], len(ops_reglas))
+        self.assertEqual(m.resumen()["operaciones"]["n"], 0)
+        self.assertEqual(set(r["carteras"]), {"agente", "reglas"})
         # La cartera paralela persiste
         m2 = Motor(self.cfg, storage=Storage(self.cfg.db_path))
         self.assertAlmostEqual(m2.sombra.cartera.efectivo, m.sombra.cartera.efectivo)
@@ -234,6 +247,33 @@ class TestMemoriaYComparacion(unittest.TestCase):
         self.assertAlmostEqual(m2.sombra.cartera.efectivo, m2.cartera.efectivo)
         self.assertEqual(set(m2.sombra.cartera.posiciones), set(m2.cartera.posiciones))
         self.assertIsNot(m2.sombra.cartera.posiciones, m2.cartera.posiciones)
+
+    def test_base_anterior_migra_columna_cuenta(self):
+        import sqlite3
+        ruta = os.path.join(self.tmp, "vieja.db")
+        con = sqlite3.connect(ruta)
+        con.executescript("""
+            CREATE TABLE operaciones (id INTEGER PRIMARY KEY, fecha TEXT, simbolo TEXT, accion TEXT, cantidad REAL,
+              precio REAL, importe REAL, comision REAL, motivo TEXT, decisor TEXT, pnl REAL);
+            CREATE TABLE decisiones (id INTEGER PRIMARY KEY, fecha TEXT, decisor TEXT, razonamiento TEXT,
+              ordenes TEXT, rechazos TEXT);
+            INSERT INTO operaciones (fecha,simbolo,accion,cantidad,precio,importe,comision,motivo,decisor,pnl)
+              VALUES ('2026-12-01','AAPL','compra',1,200,200,1,'x','reglas',NULL);
+            INSERT INTO decisiones (fecha,decisor,razonamiento,ordenes,rechazos) VALUES ('2026-12-01','reglas','r','[]','[]');
+        """)
+        con.commit()
+        con.close()
+        st = Storage(ruta)
+        self.assertEqual(len(st.operaciones(cuenta="agente")), 1)
+        self.assertEqual(st.operaciones(cuenta="reglas"), [])
+        self.assertEqual(len(st.decisiones(cuenta="agente")), 1)
+
+    def test_api_rechaza_cuenta_desconocida(self):
+        from fastapi import HTTPException
+        from app import server
+        with self.assertRaises(HTTPException):
+            server._cuenta("otra")
+        self.assertEqual(server._cuenta("reglas"), "reglas")
 
     def test_metricas(self):
         from agente.metricas import metricas
@@ -329,6 +369,35 @@ class TestConsultasPorEventos(unittest.TestCase):
         self.assertEqual(self.m.claude.decidir.call_count, 1)
         self.assertTrue(self.m.limite_consultas)
         self.assertTrue(any("CLAUDE_MAX_DIA" in a for a in self.m.resumen()["avisos"]))
+
+
+class TestCuentaAtras(unittest.TestCase):
+    def test_proxima_apertura(self):
+        mad = ZoneInfo("Europe/Madrid")
+        sims = ["AAPL", "SAN.MC"]
+        b, h = horario.proxima_apertura(sims, datetime(2026, 12, 2, 23, 0, tzinfo=mad))   # miércoles noche
+        self.assertEqual((b, h.astimezone(mad).strftime("%a %H:%M")), ("Madrid", "Thu 09:00"))
+        b, h = horario.proxima_apertura(sims, datetime(2026, 12, 4, 23, 0, tzinfo=mad))   # viernes noche
+        self.assertEqual((b, h.astimezone(mad).strftime("%a %H:%M")), ("Madrid", "Mon 09:00"))
+        b, h = horario.proxima_apertura(["AAPL"], datetime(2026, 12, 2, 12, 0, tzinfo=mad))
+        self.assertEqual((b, h.astimezone(mad).strftime("%H:%M")), ("Nueva York", "15:30"))
+
+    def test_revision_de_claude(self):
+        tmp = tempfile.mkdtemp()
+        cfg = cfg_test()
+        cfg.db_path = os.path.join(tmp, "t.db")
+        cfg.modo_mercado = "real"
+        cfg.modo_decision = "claude"
+        m = Motor(cfg)
+        self.assertIsNone(m.cuenta_atras(True)["claude_revision_seg"])   # aún no ha consultado
+        m.ultima_consulta = {"fecha": horario.hora_local(), "ciclo": 0}
+        seg = m.cuenta_atras(True)["claude_revision_seg"]
+        self.assertTrue(119 * 60 - 60 <= seg <= 120 * 60, seg)
+        self.assertIsNotNone(m.cuenta_atras(False)["proxima_apertura"])
+        m.cfg.claude_modo = "ciclos"
+        m.cfg.claude_cada = 5
+        m.ciclos = 2
+        self.assertEqual(m.cuenta_atras(True)["claude_en_ciclos"], 3)
 
 
 class TestSenalesEstables(unittest.TestCase):

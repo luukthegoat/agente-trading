@@ -7,6 +7,8 @@ const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 let grafico, reparto, auto = false, modo = null;
+let cuenta = "agente";
+try { if (localStorage.getItem("cuenta") === "reglas") cuenta = "reglas"; } catch { /* sin almacenamiento */ }
 
 const VELOCIDADES = {
   real: [["60", "Cada minuto"], ["300", "Cada 5 min"], ["900", "Cada 15 min"]],
@@ -100,6 +102,54 @@ function pintarKPIs(e) {
   $("#btn-auto").textContent = auto ? "⏸ Pausar" : "▶ Piloto automático";
 }
 
+// Cuenta atrás: el servidor da los segundos que faltan y aquí se descuentan cada segundo
+let atras = null;
+function duracion(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), seg = s % 60;
+  if (h >= 24) return `${Math.floor(h / 24)} d ${h % 24} h`;
+  if (h) return `${h} h ${String(m).padStart(2, "0")} min`;
+  return `${m}:${String(seg).padStart(2, "0")}`;
+}
+function pintarCuentaAtras() {
+  if (!atras) return;
+  const pasado = (Date.now() - atras.recibido) / 1000;
+  const e = atras.e, ca = e.cuenta_atras || {}, partes = [];
+  if (e.comprobando) partes.push("⏱ <strong>Comprobando el mercado…</strong>");
+  else if (e.proxima_comprobacion_seg != null)
+    partes.push(`⏱ Próxima comprobación en <strong>${duracion(e.proxima_comprobacion_seg - pasado)}</strong>`);
+  else partes.push("⏸ Piloto automático en pausa");
+  if (ca.proxima_apertura)
+    partes.push(`🔔 Abre ${esc(ca.proxima_apertura.bolsa)} en <strong>${duracion(ca.proxima_apertura.seg - pasado)}</strong> (${esc(ca.proxima_apertura.hora)}, sin contar festivos)`);
+  else if (e.config.decisor === "claude" && ca.claude_revision_seg != null)
+    partes.push(`🧠 Claude: revisión como tarde en <strong>${duracion(ca.claude_revision_seg - pasado)}</strong>, antes si hay novedades`);
+  else if (e.config.decisor === "claude" && ca.claude_en_ciclos != null)
+    partes.push(`🧠 Claude decide dentro de <strong>${ca.claude_en_ciclos}</strong> comprobación(es)`);
+  partes.push("Solo se opera si el decisor ve motivo; el stop-loss actúa en cualquier comprobación.");
+  $("#cuenta-atras").innerHTML = partes.map((p) => `<span>${p}</span>`).join("");
+}
+setInterval(pintarCuentaAtras, 1000);
+
+function pintarPestanas(e) {
+  for (const [n, c] of Object.entries(e.carteras || {})) {
+    $(`#p-${n}-valor`).textContent = eur(c.valor);
+    $(`#p-${n}-rent`).innerHTML = `<span class="${signo(c.rentabilidad)}">${pct(c.rentabilidad)}</span> · ${c.posiciones} posiciones`;
+  }
+  $("#p-agente-dec").textContent = e.config.decisor === "claude" ? "(Claude)" : "(reglas: Claude no conectado)";
+  document.querySelectorAll(".pestana").forEach((b) => {
+    b.classList.toggle("activa", b.dataset.cuenta === cuenta);
+    b.setAttribute("aria-pressed", String(b.dataset.cuenta === cuenta));
+  });
+  $("#nota-cuenta").hidden = cuenta !== "reglas";
+  $("#h-razonamiento").textContent = cuenta === "reglas" ? "Razonamiento de las reglas" : "Razonamiento del agente";
+}
+
+document.querySelectorAll(".pestana").forEach((b) => (b.onclick = () => {
+  cuenta = b.dataset.cuenta;
+  try { localStorage.setItem("cuenta", cuenta); } catch { /* sin almacenamiento */ }
+  refrescar();
+}));
+
 function pintarComparacion(e) {
   const c = e.comparacion;
   if (!c) return;
@@ -155,8 +205,8 @@ async function pintarGrafico() {
   const h = await api("/api/historial");
   const etiquetas = h.map((x) => x.fecha);
   const series = [
-    { label: "Agente", data: h.map((x) => x.valor), borderColor: css("--acento"), backgroundColor: "transparent", borderWidth: 2, pointRadius: 0, tension: 0.15 },
-    { label: "Solo reglas (paralela)", data: h.map((x) => x.valor_reglas), borderColor: "#d08a1e", borderWidth: 1.5, pointRadius: 0, tension: 0.15, spanGaps: true },
+    { label: "Agente", data: h.map((x) => x.valor), borderColor: css("--acento"), backgroundColor: "transparent", borderWidth: cuenta === "agente" ? 2.5 : 1.25, pointRadius: 0, tension: 0.15 },
+    { label: "Solo reglas (paralela)", data: h.map((x) => x.valor_reglas), borderColor: "#d08a1e", borderWidth: cuenta === "reglas" ? 2.5 : 1.25, pointRadius: 0, tension: 0.15, spanGaps: true },
     { label: "Comprar y mantener SPY", data: h.map((x) => x.referencia), borderColor: "#9aa4b2", borderDash: [5, 4], borderWidth: 1.5, pointRadius: 0 },
     { label: "Capital inicial", data: h.map(() => h[0]?.valor), borderColor: css("--borde"), borderWidth: 1, pointRadius: 0 },
   ];
@@ -176,23 +226,25 @@ async function pintarGrafico() {
     });
   } else {
     grafico.data.labels = etiquetas;
-    series.forEach((s, i) => (grafico.data.datasets[i].data = s.data));
+    series.forEach((s, i) => { grafico.data.datasets[i].data = s.data; grafico.data.datasets[i].borderWidth = s.borderWidth; });
     grafico.update("none");
   }
 }
 
 async function pintarDecisiones() {
-  const d = await api("/api/decisiones?limite=30");
+  const d = await api(`/api/decisiones?limite=30&cuenta=${cuenta}`);
   $("#decisiones").innerHTML = d.length ? d.map((x) => `
     <li><div class="meta">${esc(x.fecha)} · ${{ claude: "🧠 Claude", riesgo: "🛡 Límites de riesgo" }[x.decisor] || "📐 Reglas"}</div>
     <div>${esc(x.razonamiento)}</div>
     ${x.ordenes.map((o) => `<span class="chip ${o.accion === "compra" ? "pos" : "neg"}">${o.accion} ${esc(o.simbolo)}${o.accion === "compra" ? " " + eur(o.importe) : " " + Math.round(o.fraccion * 100) + " %"}</span>`).join("")}
     ${x.rechazos.map((r) => `<span class="chip">⛔ ${esc(r)}</span>`).join("")}</li>`).join("")
+    : cuenta === "reglas"
+    ? `<li class="meta">La cartera de solo reglas aún no ha tomado decisiones. Decidirá en cuanto abra alguna bolsa.</li>`
     : `<li class="meta">El agente aún no ha tomado decisiones. Operará en cuanto abra alguna bolsa (Madrid 9:00–17:30, Nueva York 15:30–22:00, hora española).</li>`;
 }
 
 async function pintarOperaciones() {
-  const ops = await api("/api/operaciones?limite=100");
+  const ops = await api(`/api/operaciones?limite=100&cuenta=${cuenta}`);
   $("#t-ops tbody").innerHTML = ops.map((o) => `
     <tr><td>${esc(o.fecha)}</td><td class="${o.accion === "compra" ? "pos" : "neg"}">${o.accion}</td><td>${esc(o.simbolo)}</td>
     <td>${eur(o.importe)}</td><td>${eur(o.comision)}</td><td class="${signo(o.pnl)}">${o.pnl == null ? "–" : eur(o.pnl)}</td>
@@ -201,7 +253,10 @@ async function pintarOperaciones() {
 
 async function refrescar() {
   try {
-    const e = await api("/api/estado");
+    const e = await api(`/api/estado?cuenta=${cuenta}`);
+    pintarPestanas(e);
+    atras = { e, recibido: Date.now() };
+    pintarCuentaAtras();
     pintarKPIs(e); pintarComparacion(e); pintarPosiciones(e); pintarMercado(e);
     await Promise.all([pintarGrafico(), pintarDecisiones(), pintarOperaciones()]);
   } catch (err) {

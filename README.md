@@ -95,6 +95,11 @@ python -m unittest discover tests -v                    # tests
 - Valor de la cartera, rentabilidad, efectivo y máxima caída.
 - Comparación con «comprar y mantener» el S&P 500 (SPY) con los mismos 1000 €.
 - **¿Aporta algo Claude?**: el agente frente a la cartera paralela de solo reglas y al SPY.
+- **Dos pestañas, una por cartera**: «🧠 Agente» y «📐 Solo reglas». Cada una muestra su valor,
+  posiciones, razonamientos y operaciones; las dos deciden por su cuenta con los mismos precios.
+- **Cuenta atrás**: cuánto falta para la próxima comprobación del mercado, para la próxima
+  revisión de Claude (antes si hay novedades) y, con las bolsas cerradas, para la próxima apertura.
+  Las operaciones no tienen hora fija: solo se hacen si el decisor ve motivo.
 - Posiciones abiertas con P&L y reparto de la cartera.
 - **Razonamiento del agente** en cada decisión, incluidas las órdenes bloqueadas por riesgo.
 - Tabla de mercado con indicadores y la fuente de cada precio (real o sintético).
@@ -104,10 +109,10 @@ python -m unittest discover tests -v                    # tests
 
 | Método | Ruta | |
 |---|---|---|
-| GET | `/api/estado` | Resumen, posiciones, mercado, avisos |
+| GET | `/api/estado?cuenta=agente` | Resumen, posiciones, mercado, avisos (`cuenta=reglas` para la paralela) |
 | GET | `/api/historial` | Evolución del valor y de la referencia |
-| GET | `/api/operaciones` | Últimas operaciones |
-| GET | `/api/decisiones` | Razonamientos y rechazos |
+| GET | `/api/operaciones?cuenta=agente` | Últimas operaciones de esa cartera |
+| GET | `/api/decisiones?cuenta=agente` | Razonamientos y rechazos de esa cartera |
 | POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
 | POST | `/api/reiniciar` | Vuelve a 1000 € |

@@ -27,11 +27,16 @@ class Storage:
         self.lock = threading.Lock()
         with self.lock:
             self.con.executescript(ESQUEMA)
-            try:  # bases de datos anteriores: valor de la cartera paralela "solo reglas"
-                self.con.execute("ALTER TABLE historial ADD COLUMN valor_reglas REAL")
-                self.con.commit()
-            except sqlite3.OperationalError:
-                pass
+            # Bases de datos anteriores: columnas de la cartera paralela "solo reglas".
+            # Las operaciones y decisiones que ya existían son todas de la cartera del agente.
+            for sql in ("ALTER TABLE historial ADD COLUMN valor_reglas REAL",
+                        "ALTER TABLE operaciones ADD COLUMN cuenta TEXT NOT NULL DEFAULT 'agente'",
+                        "ALTER TABLE decisiones ADD COLUMN cuenta TEXT NOT NULL DEFAULT 'agente'"):
+                try:
+                    self.con.execute(sql)
+                except sqlite3.OperationalError:
+                    pass
+            self.con.commit()
 
     def _q(self, sql: str, args=()) -> list[dict]:
         with self.lock:
@@ -48,19 +53,19 @@ class Storage:
                 self.con.execute(f"DELETE FROM {t}")
             self.con.commit()
 
-    def guardar_operacion(self, op: Operacion) -> None:
-        d = asdict(op)
-        self._x("INSERT INTO operaciones (fecha,simbolo,accion,cantidad,precio,importe,comision,motivo,decisor,pnl)"
-                " VALUES (:fecha,:simbolo,:accion,:cantidad,:precio,:importe,:comision,:motivo,:decisor,:pnl)", d)
+    def guardar_operacion(self, op: Operacion, cuenta: str = "agente") -> None:
+        d = {**asdict(op), "cuenta": cuenta}
+        self._x("INSERT INTO operaciones (fecha,simbolo,accion,cantidad,precio,importe,comision,motivo,decisor,pnl,cuenta)"
+                " VALUES (:fecha,:simbolo,:accion,:cantidad,:precio,:importe,:comision,:motivo,:decisor,:pnl,:cuenta)", d)
 
     def guardar_historial(self, fecha, valor, efectivo, invertido, referencia, valor_reglas=None) -> None:
         self._x("INSERT INTO historial (fecha,valor,efectivo,invertido,referencia,valor_reglas)"
                 " VALUES (?,?,?,?,?,?)", (fecha, valor, efectivo, invertido, referencia, valor_reglas))
 
-    def guardar_decision(self, fecha, decisor, razonamiento, ordenes, rechazos) -> None:
-        self._x("INSERT INTO decisiones (fecha,decisor,razonamiento,ordenes,rechazos) VALUES (?,?,?,?,?)",
+    def guardar_decision(self, fecha, decisor, razonamiento, ordenes, rechazos, cuenta: str = "agente") -> None:
+        self._x("INSERT INTO decisiones (fecha,decisor,razonamiento,ordenes,rechazos,cuenta) VALUES (?,?,?,?,?,?)",
                 (fecha, decisor, razonamiento, json.dumps(ordenes, ensure_ascii=False),
-                 json.dumps(rechazos, ensure_ascii=False)))
+                 json.dumps(rechazos, ensure_ascii=False), cuenta))
 
     def set_estado(self, clave: str, valor) -> None:
         self._x("INSERT OR REPLACE INTO estado (clave, valor) VALUES (?, ?)", (clave, json.dumps(valor)))
@@ -69,25 +74,26 @@ class Storage:
         r = self._q("SELECT valor FROM estado WHERE clave = ?", (clave,))
         return json.loads(r[0]["valor"]) if r else defecto
 
-    def operaciones(self, limite: int = 200) -> list[dict]:
-        return self._q("SELECT * FROM operaciones ORDER BY id DESC LIMIT ?", (limite,))
+    def operaciones(self, limite: int = 200, cuenta: str = "agente") -> list[dict]:
+        return self._q("SELECT * FROM operaciones WHERE cuenta = ? ORDER BY id DESC LIMIT ?", (cuenta, limite))
 
     def historial(self) -> list[dict]:
         return self._q("SELECT fecha, valor, efectivo, invertido, referencia, valor_reglas FROM historial ORDER BY id")
 
-    def decisiones(self, limite: int = 50, decisor: str | None = None) -> list[dict]:
+    def decisiones(self, limite: int = 50, decisor: str | None = None, cuenta: str = "agente") -> list[dict]:
         if decisor:
-            filas = self._q("SELECT * FROM decisiones WHERE decisor = ? ORDER BY id DESC LIMIT ?", (decisor, limite))
+            filas = self._q("SELECT * FROM decisiones WHERE cuenta = ? AND decisor = ? ORDER BY id DESC LIMIT ?",
+                            (cuenta, decisor, limite))
         else:
-            filas = self._q("SELECT * FROM decisiones ORDER BY id DESC LIMIT ?", (limite,))
+            filas = self._q("SELECT * FROM decisiones WHERE cuenta = ? ORDER BY id DESC LIMIT ?", (cuenta, limite))
         for f in filas:
             f["ordenes"] = json.loads(f["ordenes"])
             f["rechazos"] = json.loads(f["rechazos"])
         return filas
 
-    def resumen_operaciones(self, desde: str | None = None) -> dict:
+    def resumen_operaciones(self, desde: str | None = None, cuenta: str = "agente") -> dict:
         r = self._q("SELECT COUNT(*) n, COALESCE(SUM(comision),0) comisiones,"
                     " COALESCE(SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END),0) ganadoras,"
                     " COALESCE(SUM(CASE WHEN pnl IS NOT NULL THEN 1 ELSE 0 END),0) cerradas,"
-                    " COALESCE(SUM(pnl),0) pnl_realizado FROM operaciones WHERE fecha >= ?", (desde or "",))[0]
+                    " COALESCE(SUM(pnl),0) pnl_realizado FROM operaciones WHERE fecha >= ? AND cuenta = ?", (desde or "", cuenta))[0]
         return r

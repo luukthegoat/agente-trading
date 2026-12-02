@@ -46,6 +46,21 @@
     </form>
   </dialog>
 
+  <nav class="pestanas" aria-label="Cartera">
+    <button class="pestana" data-cuenta="agente">
+      <span class="p-titulo">🧠 Agente <small id="p-agente-dec">(Claude)</small></span>
+      <span class="p-datos"><strong id="p-agente-valor">–</strong> <em id="p-agente-rent"></em></span>
+    </button>
+    <button class="pestana" data-cuenta="reglas">
+      <span class="p-titulo">📐 Solo reglas <small>(paralela)</small></span>
+      <span class="p-datos"><strong id="p-reglas-valor">–</strong> <em id="p-reglas-rent"></em></span>
+    </button>
+  </nav>
+  <p id="nota-cuenta" class="nota-cuenta" hidden>Cartera paralela: decide sola con reglas fijas de tendencia y momentum,
+    con los mismos precios, comisiones y límites de riesgo que el agente. Sirve para saber si Claude aporta algo.</p>
+
+  <div id="cuenta-atras" class="cuenta-atras"></div>
+
   <div id="avisos"></div>
 
   <section class="kpis">
@@ -72,7 +87,7 @@
       <div class="grafico-peq"><canvas id="reparto"></canvas></div>
     </div>
     <div class="panel">
-      <h2>Razonamiento del agente</h2>
+      <h2 id="h-razonamiento">Razonamiento del agente</h2>
       <ul id="decisiones"></ul>
     </div>
     <div class="panel ancho">

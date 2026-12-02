@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -30,19 +31,26 @@ class Piloto:
         self.activo = motor.cfg.auto_inicio
         self.velocidad = motor.cfg.intervalo_seg
         self.tarea: asyncio.Task | None = None
+        self.proximo: float | None = None   # momento (epoch) de la próxima comprobación
+        self.comprobando = False
 
     async def bucle(self) -> None:
         while True:
             if self.activo:
+                self.comprobando = True
                 try:
                     r = await asyncio.to_thread(self.motor.ciclo)
                     if not r["ok"]:
                         self.activo = False
                 except Exception:  # noqa: BLE001 - un fallo puntual (red, etc.) no debe parar el piloto
                     logging.getLogger("piloto").exception("Fallo en el ciclo")
+                finally:
+                    self.comprobando = False
             # Espera en pasos cortos para reaccionar rápido si se pausa o cambia la velocidad
+            inicio = time.time()
             esperado = 0.0
             while esperado < (self.velocidad if self.activo else 0.5):
+                self.proximo = inicio + self.velocidad if self.activo else None
                 await asyncio.sleep(0.5)
                 esperado += 0.5
 
@@ -60,6 +68,16 @@ app = FastAPI(title="Agente de trading simulado", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ESTATICOS), name="static")
 
 
+@app.middleware("http")
+async def sin_cache_del_panel(request, call_next):
+    """Que el navegador compruebe siempre si hay una versión nueva del panel tras actualizar
+    (con ETag, si no ha cambiado solo recibe un 304 sin contenido)."""
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 def _piloto() -> Piloto:
     return app.state.piloto
 
@@ -69,11 +87,20 @@ def inicio():
     return FileResponse(ESTATICOS / "index.html")
 
 
+def _cuenta(cuenta: str) -> str:
+    if cuenta not in ("agente", "reglas"):
+        raise HTTPException(400, "cuenta debe ser agente o reglas")
+    return cuenta
+
+
 @app.get("/api/estado")
-def estado():
+def estado(cuenta: str = "agente"):
     p = _piloto()
-    return {**p.motor.resumen(), "auto": p.activo, "velocidad": p.velocidad,
+    return {**p.motor.resumen(_cuenta(cuenta)), "auto": p.activo, "velocidad": p.velocidad,
             "claude_conectado": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "proxima_comprobacion_seg": (None if not p.activo or p.proximo is None
+                                         else max(0, round(p.proximo - time.time()))),
+            "comprobando": p.comprobando,
             "ajustes": {"modelo": p.motor.cfg.modelo, "claude_cada": p.motor.cfg.claude_cada,
                         "claude_modo": p.motor.cfg.claude_modo,
                         "modelos": MODELOS}}
@@ -85,13 +112,13 @@ def historial():
 
 
 @app.get("/api/operaciones")
-def operaciones(limite: int = 100):
-    return _piloto().motor.storage.operaciones(limite)
+def operaciones(limite: int = 100, cuenta: str = "agente"):
+    return _piloto().motor.storage.operaciones(limite, _cuenta(cuenta))
 
 
 @app.get("/api/decisiones")
-def decisiones(limite: int = 30):
-    return _piloto().motor.storage.decisiones(limite)
+def decisiones(limite: int = 30, cuenta: str = "agente"):
+    return _piloto().motor.storage.decisiones(limite, cuenta=_cuenta(cuenta))
 
 
 @app.post("/api/ciclo")

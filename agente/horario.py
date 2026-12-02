@@ -5,7 +5,7 @@ festivos). Si no está disponible, se usa un horario fijo por bolsa.
 """
 from __future__ import annotations
 
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 # Sufijo de Yahoo -> (zona horaria, apertura, cierre)
@@ -49,6 +49,30 @@ def abierto(simbolo: str, periodo: tuple[int, int] | None, ahora: datetime | Non
         t = (ahora or datetime.now(timezone.utc)).timestamp()
         return periodo[0] <= t < periodo[1]
     return abierto_por_horario(simbolo, ahora)
+
+
+NOMBRES = {"Europe/Madrid": "Madrid", "America/New_York": "Nueva York", "Europe/Paris": "París",
+           "Europe/Berlin": "Fráncfort", "Europe/Amsterdam": "Ámsterdam", "Europe/Rome": "Milán",
+           "Europe/London": "Londres"}
+
+
+def proxima_apertura(simbolos: list[str], ahora: datetime | None = None) -> tuple[str, datetime] | None:
+    """Próxima apertura (por horario fijo, sin contar festivos) de alguna bolsa de `simbolos`."""
+    ahora = ahora or datetime.now(timezone.utc)
+    mejor: tuple[str, datetime] | None = None
+    for zona, apertura, _ in {bolsa(s) for s in simbolos if not es_cripto(s)}:
+        z = ZoneInfo(zona)
+        hoy = ahora.astimezone(z).date()
+        for d in range(8):
+            dia = hoy + timedelta(days=d)
+            if dia.weekday() >= 5:
+                continue
+            inicio = datetime.combine(dia, apertura, tzinfo=z)
+            if inicio > ahora:
+                if mejor is None or inicio < mejor[1]:
+                    mejor = (NOMBRES.get(zona, zona.split("/")[-1]), inicio)
+                break
+    return mejor
 
 
 def hora_local(ts: float | None = None) -> str:
