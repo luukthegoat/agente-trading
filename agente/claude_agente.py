@@ -20,8 +20,10 @@ Las órdenes se ejecutan al precio real del momento, aunque el dinero sea fictic
 Recibes, para cada valor, indicadores técnicos calculados con los cierres diarios de días
 anteriores ("cierre" es el último de ellos, así que no cambian durante la sesión), el precio
 actual ("precio", al que se ejecutaría la orden; "var_1d" es su variación sobre "cierre") y el
-estado de la cartera. Se te consulta varias veces al día: no hace falta
-operar en cada consulta. Decide qué comprar o vender ahora.
+estado de la cartera. No se te consulta a intervalos fijos sino cuando pasa algo: "motivo_consulta"
+dice por qué (apertura de una bolsa, un movimiento fuerte, una posición cerca del stop-loss o de la
+toma de beneficios, un cambio de tendencia o una revisión periódica). Valora ese motivo, pero no
+hace falta operar en cada consulta. Decide qué comprar o vender ahora.
 
 Reglas que el sistema aplicará de todos modos (no hace falta que las repitas):
 - Máximo 25 % del valor total en un solo valor; al menos 10 % en efectivo.

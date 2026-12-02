@@ -117,6 +117,7 @@ class TestMotor(unittest.TestCase):
 
     def test_con_claude_solo_decide_claude(self):
         self.cfg.modo_decision = "claude"
+        self.cfg.claude_modo = "ciclos"
         self.cfg.claude_cada = 3
         m = Motor(self.cfg)
         m.claude = mock.Mock(nombre="claude")
@@ -128,6 +129,7 @@ class TestMotor(unittest.TestCase):
 
     def test_claude_decide_nada_mas_arrancar(self):
         self.cfg.modo_decision = "claude"
+        self.cfg.claude_modo = "ciclos"
         self.cfg.claude_cada = 5
         m = Motor(self.cfg)
         m.claude = mock.Mock(nombre="claude")
@@ -197,7 +199,8 @@ class TestMemoriaYComparacion(unittest.TestCase):
         m.ciclo()
         m.ciclo()
         mem = vistos[1]["memoria"]
-        self.assertEqual(mem["tus_decisiones_recientes"][0]["razonamiento"], "Plan: mantener una semana")
+        self.assertIn("Plan: mantener una semana", mem["tus_decisiones_recientes"][0]["razonamiento"])
+        self.assertEqual(vistos[1]["motivo_consulta"], ["nueva sesión"])
         self.assertEqual(mem["tus_decisiones_recientes"][0]["ejecutadas"], [f"compra {s} 100 €"])
         self.assertEqual(mem["operaciones_recientes"][0]["simbolo"], s)
         self.assertIn("dias_en_cartera", vistos[1]["posiciones"][s])
@@ -243,6 +246,89 @@ class TestMemoriaYComparacion(unittest.TestCase):
         # Varios valores el mismo día (modo real): cuenta el último del día
         self.assertEqual(metricas([("2026-01-01 10:00", 100), ("2026-01-01 16:00", 101)])["dias"], 1)
         self.assertIsNone(metricas([("2026-01-01", 100)])["rentabilidad"])
+
+
+class TestConsultasPorEventos(unittest.TestCase):
+    """Claude se consulta cuando pasa algo, no a intervalos fijos."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = cfg_test()
+        self.cfg.db_path = os.path.join(self.tmp, "t.db")
+        self.cfg.modo_decision = "claude"
+        self.m = Motor(self.cfg)
+        self.s = self.m.mercado.simbolos[0]
+        self.abiertos = {s: True for s in self.m.mercado.simbolos}
+        self.ind = {s: self.m.indicadores(s) for s in self.m.mercado.simbolos}
+        self.precios = self.m.mercado.precios()
+
+    def motivos(self, precios=None):
+        return self.m.motivos_claude(self.abiertos, self.ind, precios or self.precios)
+
+    def consultar(self, precios=None):
+        self.m._registrar_consulta(self.abiertos, self.ind, precios or self.precios)
+
+    def test_sin_novedades_no_consulta(self):
+        self.assertEqual(self.motivos(), ["primera consulta tras arrancar"])
+        self.consultar()
+        self.assertEqual(self.motivos(), [])
+
+    def test_movimiento_fuerte(self):
+        self.consultar()
+        p = dict(self.precios)
+        p[self.s] *= 1.01
+        self.assertEqual(self.motivos(p), [])
+        p[self.s] = self.precios[self.s] * 0.97
+        self.assertEqual(self.motivos(p), [f"{self.s} se ha movido -3.0% desde la última consulta"])
+
+    def test_apertura_de_bolsa(self):
+        self.abiertos = {s: s.endswith(".MC") for s in self.abiertos}
+        self.consultar()
+        self.abiertos = {s: True for s in self.abiertos}
+        self.assertIn("abre la bolsa de Nueva York", self.motivos())
+
+    def test_cerca_del_stop_loss_avisa_una_vez(self):
+        from agente.cartera import Posicion
+        self.consultar()
+        self.m.cartera.posiciones[self.s] = Posicion(1.0, self.precios[self.s] / 0.93)  # -7 %
+        self.assertEqual(self.motivos(), [f"{self.s} cerca del stop-loss (-7.0%)"])
+        self.consultar()
+        self.assertEqual(self.motivos(), [])  # ya se le avisó
+
+    def test_cambio_de_tendencia(self):
+        self.consultar()
+        t = self.ind[self.s]["tendencia"]
+        self.ind[self.s] = {**self.ind[self.s], "tendencia": "bajista" if t == "alcista" else "alcista"}
+        self.assertEqual(self.motivos(), [f"{self.s} pasa a tendencia {self.ind[self.s]['tendencia']}"])
+
+    def test_revision_periodica_y_nueva_sesion(self):
+        fechas = iter(["2026-03-02 10:00", "2026-03-02 11:30", "2026-03-02 12:05", "2026-03-03 09:05"])
+        with mock.patch.object(type(self.m.mercado), "fecha", new_callable=mock.PropertyMock) as f:
+            f.side_effect = lambda: actual
+            actual = next(fechas)
+            self.consultar()
+            actual = next(fechas)
+            self.assertEqual(self.motivos(), [])                       # 90 min: aún no
+            actual = next(fechas)
+            self.assertEqual(self.motivos(), ["revisión periódica"])   # 125 min
+            actual = next(fechas)
+            self.assertEqual(self.motivos(), ["nueva sesión"])
+
+    def test_maximo_diario(self):
+        self.cfg.claude_max_dia = 2
+        self.m.claude = mock.Mock(nombre="claude")
+        self.m.claude.decidir.return_value = ([], "nada")
+        self.m.consultas_dia = {"dia": "2000-01-01", "n": 99}  # otro día: no cuenta
+        self.m.ciclo()
+        self.assertEqual(self.m.claude.decidir.call_count, 1)
+        self.m.consultas_dia["n"] = 2
+        with mock.patch.object(self.m, "motivos_claude", return_value=["x"]), \
+                mock.patch.object(type(self.m.mercado), "dia", new_callable=mock.PropertyMock,
+                                  return_value=self.m.consultas_dia["dia"]):
+            self.m.ciclo()
+        self.assertEqual(self.m.claude.decidir.call_count, 1)
+        self.assertTrue(self.m.limite_consultas)
+        self.assertTrue(any("CLAUDE_MAX_DIA" in a for a in self.m.resumen()["avisos"]))
 
 
 class TestSenalesEstables(unittest.TestCase):
@@ -446,7 +532,7 @@ class TestAjustes(unittest.TestCase):
         with mock.patch.object(server, "guardar_variable", lambda k, v: guardadas.__setitem__(k, v)), \
                 mock.patch.dict(os.environ, {}):
             r = server.ajustes(server.Ajustes(modelo="claude-sonnet-5-5", claude_cada=3))
-            self.assertEqual(r, {"modelo": "claude-sonnet-5-5", "claude_cada": 3})
+            self.assertEqual(r, {"modelo": "claude-sonnet-5-5", "claude_cada": 3, "claude_modo": "eventos"})
             self.assertEqual(guardadas, {"MODELO": "claude-sonnet-5-5", "CLAUDE_CADA": "3"})
             self.assertIsNone(m.claude)
             self.assertEqual((m.cfg.modelo, m.cfg.claude_cada), ("claude-sonnet-5-5", 3))

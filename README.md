@@ -19,10 +19,19 @@ Con el piloto automático, cada 5 minutos el agente:
    **cierres de días anteriores**, así que no cambian durante la sesión; el precio en vivo solo se usa
    para ejecutar y para el stop-loss.
 4. **Decide un solo decisor**:
-   - **Claude** (`claude-haiku-5-5` por defecto, ~0,1 céntimos por decisión) si hay
-     `ANTHROPIC_API_KEY`, cada `CLAUDE_CADA` ciclos: devuelve órdenes en JSON validado, con su
-     razonamiento. En los ciclos intermedios, o si Claude falla, no se proponen órdenes: solo actúan
-     los límites de riesgo (mezclar decisores provocaba compras y ventas contradictorias).
+   - **Claude** (`claude-haiku-5-5` por defecto, ~0,05 céntimos por decisión) si hay
+     `ANTHROPIC_API_KEY`: devuelve órdenes en JSON validado, con su razonamiento. Se le consulta
+     **cuando hay novedades** (`CLAUDE_MODO=eventos`, por defecto):
+     - al arrancar y al empezar cada sesión;
+     - cuando abre una bolsa;
+     - si un valor se mueve un 2 % o más desde la última consulta (`UMBRAL_MOVIMIENTO_PCT`);
+     - si una posición está a 2 puntos del stop-loss o de la toma de beneficios;
+     - si un valor cambia de tendencia;
+     - y, aunque no pase nada, cada 2 horas (`CLAUDE_REVISION_MIN`).
+
+     Como mucho 12 veces al día (`CLAUDE_MAX_DIA`). Con `CLAUDE_MODO=ciclos` se le consulta cada
+     `CLAUDE_CADA` ciclos, como antes. Entre consultas, o si Claude falla, no se proponen órdenes:
+     solo actúan los límites de riesgo (mezclar decisores provocaba compras y ventas contradictorias).
    - **Reglas** si no hay clave: siguen tendencia y momentum y venden debilidad.
 5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
    efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 días sin recomprar
@@ -64,8 +73,8 @@ python -m uvicorn app.server:app
 Para que decida Claude, pulsa **🧠 Conectar Claude** en el panel y pega tu clave: se comprueba con una
 llamada de prueba y se guarda en `.env` sin reiniciar nada.
 
-Con Claude conectado, los selectores **Modelo** (Haiku, Sonnet u Opus) y **Claude decide** (cada
-cuántos ciclos, `CLAUDE_CADA`) cambian el ajuste al momento y lo guardan en `.env`. Con Claude conectado, las reglas
+Con Claude conectado, los selectores **Modelo** (Haiku, Sonnet u Opus) y **Claude decide** («cuando
+haya novedades» o cada N ciclos) cambian el ajuste al momento y lo guardan en `.env`. Con Claude conectado, las reglas
 dejan de decidir y entre dos turnos de Claude solo actúan el stop-loss y la toma de beneficios.
 
 Abre <http://localhost:8000>. El piloto automático arranca solo (`AUTO_INICIO=true`) y el agente
@@ -102,7 +111,7 @@ python -m unittest discover tests -v                    # tests
 | POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
 | POST | `/api/reiniciar` | Vuelve a 1000 € |
-| POST | `/api/ajustes` | `{"modelo": "claude-sonnet-5-5", "claude_cada": 3}`: guarda en `.env` y aplica sin reiniciar |
+| POST | `/api/ajustes` | `{"modelo": "claude-sonnet-5-5", "claude_modo": "eventos"}` (o `"ciclos"` con `"claude_cada": 3`): guarda en `.env` y aplica sin reiniciar |
 
 ## Estructura
 

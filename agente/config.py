@@ -26,7 +26,11 @@ class Config:
     modo_mercado: str = "real"        # real | replay
     modo_decision: str = "auto"       # auto | claude | reglas
     modelo: str = "claude-haiku-5-5"
-    claude_cada: int = 5
+    claude_cada: int = 5              # solo en modo "ciclos"
+    claude_modo: str = "eventos"      # eventos (cuando hay novedades) | ciclos (cada claude_cada ciclos)
+    claude_max_dia: int = 12          # máximo de consultas a Claude al día
+    claude_latido_min: int = 120      # en modo eventos, revisión aunque no pase nada (minutos; 0 = nunca)
+    umbral_movimiento: float = 0.02   # en modo eventos, consulta si un valor se mueve este % desde la última
     comision_pct: float = 0.1
     comision_min: float = 1.0
     intervalo_seg: float = 300.0      # 5 min en modo real; 3 s en replay si no se indica
@@ -64,6 +68,12 @@ class Config:
         c.modo_decision = e("MODO_DECISION", c.modo_decision).lower()
         c.modelo = e("MODELO", c.modelo)
         c.claude_cada = max(1, int(e("CLAUDE_CADA", c.claude_cada)))
+        c.claude_modo = (e("CLAUDE_MODO") or c.claude_modo).lower()
+        if c.claude_modo not in ("eventos", "ciclos"):
+            c.claude_modo = "eventos"
+        c.claude_max_dia = max(1, int(e("CLAUDE_MAX_DIA") or c.claude_max_dia))
+        c.claude_latido_min = max(0, int(e("CLAUDE_REVISION_MIN") or c.claude_latido_min))
+        c.umbral_movimiento = float(e("UMBRAL_MOVIMIENTO_PCT") or c.umbral_movimiento * 100) / 100
         c.comision_pct = float(e("COMISION_PCT", c.comision_pct))
         c.comision_min = float(e("COMISION_MIN", c.comision_min))
         c.intervalo_seg = float(e("INTERVALO_SEG") or (300 if c.modo_mercado == "real" else 3))

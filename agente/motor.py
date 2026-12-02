@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import asdict
-from datetime import date
+from datetime import date, datetime
 
 from . import indicadores
 from .broker import Broker, BrokerSimulado
@@ -27,8 +27,20 @@ MEMORIA_DECISIONES = 5   # decisiones anteriores de Claude que se le recuerdan
 MEMORIA_OPERACIONES = 10
 
 
+MARGEN_ALERTA = 0.02     # avisar a Claude cuando una posición esté a 2 puntos del stop/take-profit
+
+
 def _dias_entre(a: str, b: str) -> int:
     return abs((date.fromisoformat(b) - date.fromisoformat(a)).days)
+
+
+def _minutos_entre(a: str, b: str) -> float:
+    """Minutos entre dos fechas "AAAA-MM-DD[ HH:MM]" (en replay solo hay día)."""
+    return abs((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()) / 60
+
+
+def _bolsa(simbolo: str) -> str:
+    return "Madrid" if simbolo.upper().endswith(".MC") else "Nueva York"
 
 
 class Cuenta:
@@ -73,7 +85,11 @@ class Motor:
         self.error_claude: str | None = None
         self.ciclos = 0                          # ciclos con algún mercado abierto
         self.ultimo_ciclo: str | None = None     # hora del último intento (abierto o no)
-        self.ultimo_turno_claude: int | None = None  # ciclo del último turno de Claude (None: le toca ya)
+        # Última consulta a Claude (None: le toca ya). No se guarda en disco a propósito:
+        # tras arrancar, Claude decide en el primer ciclo con mercado abierto.
+        self.ultima_consulta: dict | None = None
+        self.consultas_dia: dict = {}            # {"dia", "n"}: para el máximo diario (sí se guarda)
+        self.limite_consultas = False
         self.sombra_desde: str | None = None     # desde cuándo existe la cartera paralela
         self.stats_sombra: dict = {}
         self.mercado.cargar()
@@ -122,6 +138,7 @@ class Motor:
                                "ops_dia": self.storage.get_estado("ops_dia", {})})
         self.mercado.restaurar(self.storage.get_estado("mercado", {}))
         self.ciclos = self.storage.get_estado("ciclos", 0)
+        self.consultas_dia = self.storage.get_estado("consultas_dia", {}) or {}
         self._ref_inicio = self.storage.get_estado("ref_inicio")
         sombra = self.storage.get_estado("sombra")
         if sombra:
@@ -150,6 +167,7 @@ class Motor:
         self.storage.set_estado("stats_sombra", self.stats_sombra)
         self.storage.set_estado("mercado", self.mercado.estado())
         self.storage.set_estado("ciclos", self.ciclos)
+        self.storage.set_estado("consultas_dia", self.consultas_dia)
         self.storage.set_estado("ref_inicio", self._ref_inicio)
         self.storage.set_estado("modo_mercado", self.cfg.modo_mercado)
 
@@ -158,6 +176,8 @@ class Motor:
             self.storage.borrar_todo()
             self.principal.vaciar(self.cfg.capital_inicial)
             self.ciclos = 0
+            self.ultima_consulta = None
+            self.consultas_dia = {}
             self.mercado.cargar()
             self._ref_inicio = None
             self._iniciar_sombra()
@@ -202,12 +222,68 @@ class Motor:
         d = cuenta.apertura.get(simbolo)
         return _dias_entre(d, self.mercado.dia) if d else None
 
-    def _turno_claude(self) -> bool:
-        """Claude decide en el primer ciclo con mercado abierto tras arrancar (o tras conectarlo)
-        y después cada CLAUDE_CADA ciclos."""
-        if not self.cfg.usa_claude:
-            return False
-        return self.ultimo_turno_claude is None or self.ciclos - self.ultimo_turno_claude >= self.cfg.claude_cada
+    def _consultas_hoy(self) -> int:
+        return self.consultas_dia["n"] if self.consultas_dia.get("dia") == self.mercado.dia else 0
+
+    def _alertas_posiciones(self, precios: dict[str, float]) -> dict[str, str]:
+        """Posiciones cerca del stop-loss o de la toma de beneficios (a menos de MARGEN_ALERTA)."""
+        alertas = {}
+        for s, p in self.cartera.posiciones.items():
+            if s not in precios:
+                continue
+            rent = precios[s] / p.coste_medio - 1
+            if rent <= -(self.cfg.stop_loss - MARGEN_ALERTA):
+                alertas[f"{s}:stop"] = f"{s} cerca del stop-loss ({rent:+.1%})"
+            elif rent >= self.cfg.take_profit - MARGEN_ALERTA and not p.parcial:
+                alertas[f"{s}:take"] = f"{s} cerca de la toma de beneficios ({rent:+.1%})"
+        return alertas
+
+    def motivos_claude(self, abiertos: dict[str, bool], ind: dict[str, dict],
+                       precios: dict[str, float]) -> list[str]:
+        """Por qué consultar ahora a Claude (lista vacía: no hace falta).
+
+        Modo "eventos": cuando hay algo nuevo que valorar (arranque, nueva sesión, apertura de una
+        bolsa, movimiento fuerte, posición cerca del stop/take-profit, cambio de tendencia) o como
+        revisión periódica. Modo "ciclos": cada CLAUDE_CADA ciclos, como antes."""
+        cfg = self.cfg
+        if not cfg.usa_claude:
+            return []
+        u = self.ultima_consulta
+        if cfg.claude_modo == "ciclos":
+            if u is None:
+                return ["primera consulta tras arrancar"]
+            return [f"turno cada {cfg.claude_cada} ciclos"] if self.ciclos - u["ciclo"] >= cfg.claude_cada else []
+        if u is None:
+            return ["primera consulta tras arrancar"]
+        if u["dia"] != self.mercado.dia:
+            return ["nueva sesión"]
+        motivos = []
+        nuevas = {_bolsa(s) for s, ok in abiertos.items() if ok and s not in u["abiertos"]}
+        motivos += [f"abre la bolsa de {b}" for b in sorted(nuevas)]
+        for s, ok in abiertos.items():
+            p0 = u["precios"].get(s)
+            if ok and p0 and abs(precios[s] / p0 - 1) >= cfg.umbral_movimiento:
+                motivos.append(f"{s} se ha movido {precios[s] / p0 - 1:+.1%} desde la última consulta")
+        for clave, texto in self._alertas_posiciones(precios).items():
+            if clave not in u["alertas"] and abiertos.get(clave.split(":")[0]):
+                motivos.append(texto)
+        for s, i in ind.items():
+            t0 = u["tendencias"].get(s)
+            if t0 and i.get("tendencia") and i["tendencia"] != t0:
+                motivos.append(f"{s} pasa a tendencia {i['tendencia']}")
+        if not motivos and cfg.claude_latido_min and _minutos_entre(u["fecha"], self.mercado.fecha) >= cfg.claude_latido_min:
+            motivos.append("revisión periódica")
+        return motivos
+
+    def _registrar_consulta(self, abiertos: dict[str, bool], ind: dict[str, dict], precios: dict[str, float]) -> None:
+        """Foto del momento de la consulta: los disparadores se miden contra ella."""
+        self.ultima_consulta = {
+            "fecha": self.mercado.fecha, "dia": self.mercado.dia, "ciclo": self.ciclos,
+            "precios": dict(precios), "abiertos": [s for s, ok in abiertos.items() if ok],
+            "tendencias": {s: i.get("tendencia") for s, i in ind.items()},
+            "alertas": list(self._alertas_posiciones(precios)),
+        }
+        self.consultas_dia = {"dia": self.mercado.dia, "n": self._consultas_hoy() + 1}
 
     # -------------------------------------------------------------- decisor
     def _decisor(self, turno_claude: bool):
@@ -361,14 +437,17 @@ class Motor:
             ind = {s: self.indicadores(s) for s in self.mercado.simbolos if abiertos.get(s)}
             ctx = self.contexto(abiertos, self.principal, ind)
 
-            turno_claude = self._turno_claude()
+            motivos = self.motivos_claude(abiertos, ind, precios)
+            self.limite_consultas = bool(motivos) and self._consultas_hoy() >= self.cfg.claude_max_dia
+            turno_claude = bool(motivos) and not self.limite_consultas
             if turno_claude:
-                self.ultimo_turno_claude = self.ciclos
+                self._registrar_consulta(abiertos, ind, precios)
             decisor = self._decisor(turno_claude)
             propuestas, razonamiento = [], ""
             if decisor is not None:
                 if decisor is self.claude:
                     ctx["memoria"] = self.memoria()
+                    ctx["motivo_consulta"] = motivos
                 try:
                     propuestas, razonamiento = decisor.decidir(ctx, self.cartera, self.cfg)
                     if decisor is self.claude:
@@ -382,6 +461,8 @@ class Motor:
             elif turno_claude:
                 razonamiento = f"Claude no disponible: este turno no se opera. {self.error_claude or ''}".strip()
             nombre_decisor = decisor.nombre if decisor is not None else ("claude" if turno_claude else "riesgo")
+            if turno_claude:
+                razonamiento = f"Motivo: {'; '.join(motivos)}. {razonamiento}"
 
             ejecutadas, rechazos, ops = self._operar(self.principal, propuestas, nombre_decisor, ctx, precios, abiertos)
             for op in ops:
@@ -431,6 +512,9 @@ class Motor:
                               f"{self.cfg.perdida_max:.0%}. El agente solo puede vender.")
             if self.error_claude:
                 avisos.append(self.error_claude)
+            if self.limite_consultas:
+                avisos.append(f"Claude ya ha decidido {self.cfg.claude_max_dia} veces hoy (CLAUDE_MAX_DIA): "
+                              "hasta mañana solo actúan los límites de riesgo.")
             return {
                 "fecha": self.mercado.fecha,
                 "ultimo_ciclo": self.ultimo_ciclo,
@@ -458,7 +542,9 @@ class Motor:
                     "modo_mercado": self.cfg.modo_mercado, "fuente_precios": self.cfg.fuente_precios,
                     "broker": self.broker.nombre,
                     "decisor": "claude" if self.cfg.usa_claude else "reglas",
-                    "max_ops_dia": self.cfg.max_ops_dia, "min_dias_posicion": self.cfg.min_dias_posicion,
+                    "max_ops_dia": self.cfg.max_ops_dia,
+                    "claude_modo": self.cfg.claude_modo, "consultas_hoy": self._consultas_hoy(),
+                    "claude_max_dia": self.cfg.claude_max_dia, "min_dias_posicion": self.cfg.min_dias_posicion,
                     "modelo": self.cfg.modelo if self.cfg.usa_claude else None,
                     "stop_loss": self.cfg.stop_loss, "take_profit": self.cfg.take_profit,
                     "max_peso_posicion": self.cfg.max_peso_posicion, "min_efectivo": self.cfg.min_efectivo,

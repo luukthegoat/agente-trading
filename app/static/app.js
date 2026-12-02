@@ -43,8 +43,9 @@ function pintarAjustes(e) {
   sm.value = a.modelo;
   const minutos = (n) => e.config.modo_mercado === "real" ? ` (~${Math.round(n * e.velocidad / 60)} min)` : "";
   const valores = CADA.includes(a.claude_cada) ? CADA : [...CADA, a.claude_cada].sort((x, y) => x - y);
-  sc.innerHTML = valores.map((n) => `<option value="${n}">${n === 1 ? "cada ciclo" : `cada ${n} ciclos`}${minutos(n)}</option>`).join("");
-  sc.value = String(a.claude_cada);
+  sc.innerHTML = `<option value="eventos">cuando haya novedades</option>`
+    + valores.map((n) => `<option value="${n}">${n === 1 ? "cada ciclo" : `cada ${n} ciclos`}${minutos(n)}</option>`).join("");
+  sc.value = a.claude_modo === "eventos" ? "eventos" : String(a.claude_cada);
   sm.disabled = sc.disabled = !e.claude_conectado;
   sm.parentElement.title = e.claude_conectado ? "Modelo que usa Claude para decidir (Haiku es el más barato)" : "Conecta Claude para elegir modelo";
 }
@@ -63,7 +64,8 @@ async function guardarAjustes(datos) {
 function pintarKPIs(e) {
   prepararControles(e);
   const real = e.config.modo_mercado === "real";
-  $("#cfg").textContent = `Decisor: ${e.config.decisor}${e.config.modelo ? " (" + e.config.modelo + ")" : ""} · broker: ${e.config.broker} · ${real ? "mercado real" : "histórico (pruebas)"}`;
+  const consultas = e.config.decisor === "claude" ? ` · ${e.config.consultas_hoy}/${e.config.claude_max_dia} consultas hoy` : "";
+  $("#cfg").textContent = `Decisor: ${e.config.decisor}${e.config.modelo ? " (" + e.config.modelo + ")" : ""}${consultas} · broker: ${e.config.broker} · ${real ? "mercado real" : "histórico (pruebas)"}`;
   const est = $("#estado-mercado");
   if (real) {
     est.className = "estado " + (e.mercado_abierto ? "abierto" : "cerrado");
@@ -220,7 +222,10 @@ $("#btn-reset").onclick = (ev) => confirm("¿Reiniciar la simulación con el cap
   && accion(ev.target, () => api("/api/reiniciar", "POST"));
 
 $("#modelo").onchange = () => guardarAjustes({ modelo: $("#modelo").value });
-$("#claude-cada").onchange = () => guardarAjustes({ claude_cada: Number($("#claude-cada").value) });
+$("#claude-cada").onchange = () => {
+  const v = $("#claude-cada").value;
+  guardarAjustes(v === "eventos" ? { claude_modo: "eventos" } : { claude_modo: "ciclos", claude_cada: Number(v) });
+};
 
 $("#btn-claude").onclick = async () => {
   if ($("#btn-claude").classList.contains("conectado")) {
