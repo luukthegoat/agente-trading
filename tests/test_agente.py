@@ -371,6 +371,42 @@ class TestConsultasPorEventos(unittest.TestCase):
         self.assertTrue(any("CLAUDE_MAX_DIA" in a for a in self.m.resumen()["avisos"]))
 
 
+class TestLanzar(unittest.TestCase):
+    def _servidor(self, cuerpo: bytes):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(cuerpo)
+
+            def log_message(self, *a):
+                pass
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_detecta_agente_abierto(self):
+        from app import lanzar
+        p = self._servidor(b"<title>Agente de Trading</title>")
+        self.assertEqual(lanzar.agente_abierto(p, p), f"http://localhost:{p}/")
+        otro = self._servidor(b"<title>Otra cosa</title>")
+        self.assertIsNone(lanzar.agente_abierto(otro, otro))
+
+    def test_no_arranca_una_segunda_copia(self):
+        from app import lanzar
+        with mock.patch.object(lanzar, "agente_abierto", return_value="http://localhost:8000/"), \
+                mock.patch.object(lanzar.webbrowser, "open") as abrir, \
+                mock.patch.object(lanzar.uvicorn, "run") as run:
+            lanzar.main()
+        abrir.assert_called_once_with("http://localhost:8000/")
+        run.assert_not_called()
+
+
 class TestCuentaAtras(unittest.TestCase):
     def test_proxima_apertura(self):
         mad = ZoneInfo("Europe/Madrid")

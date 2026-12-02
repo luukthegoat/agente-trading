@@ -21,6 +21,22 @@ def puerto_libre(desde: int = 8000, hasta: int = 8020) -> int:
     raise SystemExit(f"No hay ningún puerto libre entre {desde} y {hasta}. Cierra otras ventanas del agente.")
 
 
+def agente_abierto(desde: int = 8000, hasta: int = 8020, timeout: float = 1.5) -> str | None:
+    """URL de un agente que ya esté funcionando en este PC, o None.
+
+    Dos copias a la vez comparten trading.db: comprobarían el mercado y podrían operar dos veces.
+    Se reconoce por la página del panel (no espera al ciclo en curso, como haría /api/estado)."""
+    for p in range(desde, hasta + 1):
+        url = f"http://localhost:{p}/"
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{p}/", timeout=timeout) as r:
+                if b"Agente de Trading" in r.read(8192):
+                    return url
+        except Exception:  # noqa: BLE001 - puerto libre u ocupado por otro programa
+            continue
+    return None
+
+
 def abrir_cuando_listo(url: str, espera_max: float = 120) -> None:
     fin = time.time() + espera_max
     while time.time() < fin:
@@ -33,6 +49,13 @@ def abrir_cuando_listo(url: str, espera_max: float = 120) -> None:
 
 
 def main() -> None:
+    abierto = agente_abierto()
+    if abierto:
+        print(f"Ya hay un agente funcionando en {abierto}: se abre ese panel y no se arranca otro.")
+        print("Si acabas de actualizar y quieres la version nueva, cierra la ventana del agente")
+        print("que esta abierto y vuelve a ejecutar iniciar.bat.")
+        webbrowser.open(abierto)
+        return
     puerto = puerto_libre()
     url = f"http://localhost:{puerto}/"
     if puerto != 8000:
