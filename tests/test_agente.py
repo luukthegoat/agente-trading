@@ -12,7 +12,7 @@ from agente.cartera import Cartera
 from agente.config import Config
 from agente.estrategia import Orden, salidas_obligatorias, validar
 from agente.motor import Motor
-from agente.noticias import Noticias, seleccionar, termino_busqueda
+from agente.noticias import Noticias, extraer_texto, mencion, seleccionar, termino_busqueda
 from agente.mercado import Mercado, _parsear_yahoo
 from agente.storage import Storage
 
@@ -700,7 +700,63 @@ class TestNoticias(unittest.TestCase):
         self.assertEqual(m.titulares(), {})   # replay: fechas pasadas, las noticias de hoy no cuadran
         m.mercado.modo = "real"
         s = m.mercado.simbolos[0]
-        m.noticias = Noticias(lambda t: [self.nota("Titular de " + t, 1, [])])
+        m.noticias = Noticias(lambda t: [self.nota("Titular de " + t, 1, [])], lambda url: "")
         with mock.patch("agente.noticias.time.time", return_value=self.AHORA):
             res = m.titulares()
         self.assertEqual(res[s], [{"titulo": "Titular de " + s, "fuente": "Reuters", "hace": mock.ANY}])
+
+
+    PAGINA = ('<html><p>menú</p><div data-testid="article-body"><p>Primera <b>frase</b> &amp; más.</p>'
+              '<p>' + 'Segunda frase larga. ' * 30 + '</p></div><span class="article-footer"><p>pie</p></span>')
+
+    def test_extraer_texto(self):
+        t = extraer_texto(self.PAGINA, n=2000)
+        self.assertTrue(t.startswith("Primera frase & más.\nSegunda"))
+        self.assertNotIn("menú", t)
+        self.assertNotIn("pie", t)
+        corto = extraer_texto(self.PAGINA, n=100)
+        self.assertTrue(corto.endswith(". [...]"))
+        self.assertLessEqual(len(corto), 110)
+        self.assertEqual(extraer_texto("<p>sin cuerpo</p>"), "")
+
+    def test_mencion(self):
+        self.assertTrue(mencion("NVDA", "NVIDIA Corporation", "Nvidia CEO arrives"))
+        self.assertTrue(mencion("SAN.MC", "Banco Santander, S.A.", "Banco Santander plans job cuts"))
+        self.assertTrue(mencion("AMZN", "Amazon.com, Inc.", "Amazon slashes jobs"))
+        self.assertFalse(mencion("MSFT", "Microsoft Corporation", "Peraton names new officer"))
+        self.assertFalse(mencion("SAN.MC", "Banco Santander, S.A.", "Banco Sabadell results"))
+
+    def test_lee_solo_las_que_merecen_y_una_vez(self):
+        descargas = []
+
+        def descargar(url):
+            descargas.append(url)
+            return self.PAGINA
+
+        def buscar(termino):
+            return [self.nota("Apple beats estimates", 2, ["AAPL"]),                         # se lee
+                    {**self.nota("Apple to buy startup", 1, ["AAPL"]), "publisher": "Motley Fool"},  # no fiable
+                    self.nota("Apple old news", 30, ["AAPL"]),                               # más de 24 h
+                    self.nota("Market wrap", 1, ["AAPL", "MSFT"])]                           # no la nombra
+        n = Noticias(buscar, descargar)
+        with mock.patch("agente.noticias.time.time", return_value=self.AHORA):
+            n.obtener(["AAPL"], {"AAPL": "Apple Inc."})
+            self.assertEqual(n.leer({"AAPL": "Apple Inc."}, self.AHORA), 1)
+            self.assertEqual(n.leer({"AAPL": "Apple Inc."}, self.AHORA), 1)
+        self.assertEqual(descargas, ["https://example.com/Apple beats estimates"])
+        leidas = [x["titulo"] for x in n.titulares["AAPL"] if x.get("extracto")]
+        self.assertEqual(leidas, ["Apple beats estimates"])
+
+    def test_articulo_de_pago_o_caido_se_queda_en_titular(self):
+        def buscar(termino):
+            return [self.nota("Apple news", 1, ["AAPL"]), self.nota("Apple paywall", 2, ["AAPL"])]
+
+        def descargar(url):
+            if "paywall" in url:
+                return '<div data-testid="article-body"><p>Solo una frase.</p></div>'
+            raise OSError("caída")
+        n = Noticias(buscar, descargar)
+        with mock.patch("agente.noticias.time.time", return_value=self.AHORA):
+            n.obtener(["AAPL"], {})
+        self.assertEqual(n.leer({}, self.AHORA), 0)
+        self.assertFalse(any(x.get("extracto") for x in n.titulares["AAPL"]))

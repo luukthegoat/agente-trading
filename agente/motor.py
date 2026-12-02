@@ -433,11 +433,13 @@ class Motor:
         if not self.cfg.noticias or self.mercado.modo != "real":
             return {}
         try:
-            todos = self.noticias.obtener(self.mercado.simbolos, self.mercado.nombres(), forzar)
+            nombres = self.mercado.nombres()
+            todos = self.noticias.obtener(self.mercado.simbolos, nombres, forzar)
+            self.noticias.leer(nombres)
         except Exception as e:  # noqa: BLE001 - sin noticias se decide igual
             log.info("Sin noticias: %s", e)
             return {}
-        return {s: [{k: n[k] for k in ("titulo", "fuente", "hace")} for n in lista]
+        return {s: [{k: n[k] for k in ("titulo", "fuente", "hace", "extracto") if k in n} for n in lista]
                 for s, lista in todos.items() if lista and s in self.mercado.simbolos}
 
     def ciclo(self) -> dict:
@@ -604,7 +606,9 @@ class Motor:
                 },
                 "cuenta_atras": self.cuenta_atras(any(abiertos.values())),
                 "noticias": ({} if reglas or not self.cfg.noticias else
-                             {s: l for s, l in self.noticias.titulares.items() if l}),
+                             {s: [{k: n.get(k) for k in ("titulo", "fuente", "hace", "enlace")}
+                                  | {"leida": bool(n.get("extracto"))} for n in l]
+                              for s, l in self.noticias.titulares.items() if l}),
                 "noticias_hora": (horario.hora_local(self.noticias.actualizado)
                                   if self.noticias.actualizado and not reglas else None),
                 "fin_historico": self.mercado.agotado,

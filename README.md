@@ -37,7 +37,11 @@ Con el piloto automático, cada 5 minutos el agente:
      últimos 3 días por valor, sacados gratis del buscador de Yahoo Finance y refrescados como
      mucho cada 30 min. Los valores de EE. UU. se buscan por ticker y los demás por nombre de
      empresa. Se le pide contrastarlos con los indicadores y no operar solo por un titular.
-     Solo ve titulares, no el artículo. Se ven en el panel en «Noticias que ve Claude».
+     De las noticias de fuentes fiables (agencias, prensa económica, comunicados oficiales; no
+     blogs de opinión) de las últimas 24 h que nombran a la empresa, lee además el principio del
+     artículo (unos 2.000 caracteres, como mucho 4 por consulta, cada uno se descarga una sola
+     vez). Los artículos de pago se quedan en titular. Se ven en el panel en «Noticias que ve
+     Claude», con la marca «leída» en los que ha leído.
      `NOTICIAS=false` las desactiva. La cartera de solo reglas no usa noticias.
    - **Reglas** si no hay clave: siguen tendencia y momentum y venden debilidad.
 5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
@@ -137,7 +141,7 @@ agente/
 ├── broker.py         # ejecución de órdenes (hoy: simulado)
 ├── estrategia.py     # reglas + límites de riesgo
 ├── claude_agente.py  # decisor con Claude (salida JSON validada)
-├── noticias.py       # titulares recientes de Yahoo Finance para Claude
+├── noticias.py       # titulares y principio de artículos de Yahoo Finance para Claude
 ├── motor.py          # ciclo completo y resumen
 ├── storage.py        # SQLite
 └── main.py           # CLI
