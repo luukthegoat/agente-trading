@@ -126,6 +126,28 @@ class TestMotor(unittest.TestCase):
             m.ciclo()
         self.assertEqual(m.claude.decidir.call_count, 3)  # ciclos 1, 4 y 7
 
+    def test_claude_decide_nada_mas_arrancar(self):
+        self.cfg.modo_decision = "claude"
+        self.cfg.claude_cada = 5
+        m = Motor(self.cfg)
+        m.claude = mock.Mock(nombre="claude")
+        m.claude.decidir.return_value = ([], "nada")
+        for _ in range(2):
+            m.ciclo()  # ciclo 1: turno de Claude; ciclo 2: no
+        self.assertEqual(m.claude.decidir.call_count, 1)
+        # Al reiniciar el servidor el contador de ciclos sigue en 2, pero a Claude le toca ya
+        m2 = Motor(self.cfg, storage=Storage(self.cfg.db_path))
+        self.assertEqual(m2.ciclos, 2)
+        m2.claude = mock.Mock(nombre="claude")
+        m2.claude.decidir.return_value = ([], "nada")
+        m2.ciclo()
+        self.assertEqual(m2.claude.decidir.call_count, 1)
+        for _ in range(4):
+            m2.ciclo()
+        self.assertEqual(m2.claude.decidir.call_count, 1)  # siguiente turno, 5 ciclos después
+        m2.ciclo()
+        self.assertEqual(m2.claude.decidir.call_count, 2)
+
     def test_limite_de_operaciones_al_dia(self):
         self.cfg.max_ops_dia = 4
         m = Motor(self.cfg)

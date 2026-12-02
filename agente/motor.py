@@ -73,6 +73,7 @@ class Motor:
         self.error_claude: str | None = None
         self.ciclos = 0                          # ciclos con algún mercado abierto
         self.ultimo_ciclo: str | None = None     # hora del último intento (abierto o no)
+        self.ultimo_turno_claude: int | None = None  # ciclo del último turno de Claude (None: le toca ya)
         self.sombra_desde: str | None = None     # desde cuándo existe la cartera paralela
         self.stats_sombra: dict = {}
         self.mercado.cargar()
@@ -202,15 +203,19 @@ class Motor:
         return _dias_entre(d, self.mercado.dia) if d else None
 
     def _turno_claude(self) -> bool:
-        return self.cfg.usa_claude and (self.ciclos - 1) % self.cfg.claude_cada == 0
+        """Claude decide en el primer ciclo con mercado abierto tras arrancar (o tras conectarlo)
+        y después cada CLAUDE_CADA ciclos."""
+        if not self.cfg.usa_claude:
+            return False
+        return self.ultimo_turno_claude is None or self.ciclos - self.ultimo_turno_claude >= self.cfg.claude_cada
 
     # -------------------------------------------------------------- decisor
-    def _decisor(self):
-        """Con Claude activo solo decide Claude (cada CLAUDE_CADA ciclos); en los ciclos intermedios
+    def _decisor(self, turno_claude: bool):
+        """Con Claude activo solo decide Claude (en sus turnos); en los ciclos intermedios
         nadie propone órdenes y solo actúan los límites de riesgo. Sin Claude deciden las reglas."""
         if not self.cfg.usa_claude:
             return self.reglas
-        if not self._turno_claude():
+        if not turno_claude:
             return None
         if self.claude is None:
             try:
@@ -356,8 +361,10 @@ class Motor:
             ind = {s: self.indicadores(s) for s in self.mercado.simbolos if abiertos.get(s)}
             ctx = self.contexto(abiertos, self.principal, ind)
 
-            decisor = self._decisor()
             turno_claude = self._turno_claude()
+            if turno_claude:
+                self.ultimo_turno_claude = self.ciclos
+            decisor = self._decisor(turno_claude)
             propuestas, razonamiento = [], ""
             if decisor is not None:
                 if decisor is self.claude:

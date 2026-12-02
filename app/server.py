@@ -143,6 +143,7 @@ async def conectar_claude(datos: Clave):
     with motor.lock:
         motor.claude = None          # se recrea con la clave nueva en el próximo turno de Claude
         motor.error_claude = None
+        motor.ultimo_turno_claude = None  # decide en el próximo ciclo con mercado abierto
         if motor.cfg.modo_decision == "reglas":
             motor.cfg.modo_decision = "auto"
     return {"ok": True}
