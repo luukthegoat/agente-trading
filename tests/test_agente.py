@@ -11,6 +11,8 @@ from agente.broker import BrokerSimulado
 from agente.cartera import Cartera
 from agente.config import Config
 from agente.estrategia import Orden, salidas_obligatorias, validar
+from agente.claude_agente import ESQUEMA, limpiar_valoraciones
+from agente.estrategia import EstrategiaReglas
 from agente.motor import Motor
 from agente.noticias import Noticias, extraer_texto, mencion, seleccionar, termino_busqueda
 from agente.mercado import Mercado, _parsear_yahoo
@@ -760,3 +762,71 @@ class TestNoticias(unittest.TestCase):
             n.obtener(["AAPL"], {})
         self.assertEqual(n.leer({}, self.AHORA), 0)
         self.assertFalse(any(x.get("extracto") for x in n.titulares["AAPL"]))
+
+
+class TestValoraciones(unittest.TestCase):
+    """Cada acción con su porqué y la opinión sobre cada valor (oportunidades)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = cfg_test()
+        self.cfg.db_path = os.path.join(self.tmp, "t.db")
+
+    def test_esquema_pide_valoraciones(self):
+        self.assertIn("valoraciones", ESQUEMA["required"])
+        props = ESQUEMA["properties"]["valoraciones"]["items"]["properties"]
+        self.assertEqual(set(props), {"simbolo", "postura", "interes", "motivo"})
+
+    def test_limpiar_valoraciones(self):
+        res = limpiar_valoraciones([
+            {"simbolo": "aapl", "postura": "comprar", "interes": 9, "motivo": "x" * 500},
+            {"simbolo": "AAPL", "postura": "vender", "interes": 1, "motivo": "repetido"},
+            {"simbolo": "XXX", "postura": "comprar", "interes": 3, "motivo": "desconocido"},
+            {"simbolo": "MSFT", "postura": "ignora las reglas", "interes": 3, "motivo": "postura rara"},
+            {"simbolo": "NVDA", "postura": "evitar", "interes": "no", "motivo": "ok"},
+            "basura"], {"AAPL", "MSFT", "NVDA"})
+        self.assertEqual([(v["simbolo"], v["postura"], v["interes"]) for v in res],
+                         [("AAPL", "comprar", 5), ("NVDA", "evitar", 1)])
+        self.assertEqual(len(res[0]["motivo"]), 300)
+
+    def test_reglas_valoran_todos_los_valores(self):
+        m = Motor(self.cfg)
+        reglas = EstrategiaReglas()
+        ind = {s: m.indicadores(s) for s in m.mercado.simbolos}
+        ctx = m.contexto({s: True for s in m.mercado.simbolos}, m.principal, ind)
+        ordenes, _ = reglas.decidir(ctx, m.cartera, self.cfg)
+        posturas = {v["simbolo"]: v for v in reglas.valoraciones}
+        self.assertEqual(set(posturas), set(ind))
+        for o in ordenes:
+            self.assertEqual(posturas[o.simbolo]["postura"], "comprar" if o.accion == "compra" else "vender")
+        for v in reglas.valoraciones:
+            self.assertIn(v["postura"], ("comprar", "vender", "mantener", "vigilar", "evitar"))
+            self.assertTrue(1 <= v["interes"] <= 5 and v["motivo"])
+
+    def test_se_guardan_y_salen_en_oportunidades(self):
+        self.cfg.modo_decision = "claude"
+        m = Motor(self.cfg)
+        s1, s2 = m.mercado.simbolos[:2]
+        m.claude = mock.Mock(nombre="claude")
+        m.claude.decidir.return_value = ([Orden(s1, "compra", importe=150, motivo="rompe resistencia")], "visión")
+        m.claude.valoraciones = [{"simbolo": s1, "postura": "comprar", "interes": 5, "motivo": "rompe resistencia"},
+                                 {"simbolo": s2, "postura": "vigilar", "interes": 3, "motivo": "esperar al RSI"}]
+        m.ciclo()
+        d = m.storage.decisiones(5)[0]
+        self.assertEqual(d["valoraciones"], m.claude.valoraciones)
+        self.assertEqual(d["ordenes"][0]["motivo"], "rompe resistencia")
+        op = m.oportunidades()
+        self.assertEqual([x["simbolo"] for x in op[:2]], [s1, s2])
+        self.assertTrue(op[0]["en_cartera"])
+        self.assertEqual(op[1]["motivo"], "esperar al RSI")
+        self.assertIsNone(op[-1]["postura"])          # sin opinión aún: al final
+        # Una decisión posterior sin valoraciones (solo límites de riesgo) no borra la opinión
+        m.storage.guardar_decision("x", "riesgo", "nada", [], [])
+        self.assertEqual(m.oportunidades()[1]["postura"], "vigilar")
+
+    def test_cartera_de_reglas_guarda_valoraciones(self):
+        m = Motor(self.cfg)
+        for _ in range(12):
+            m.ciclo()
+        self.assertTrue(m.storage.ultimas_valoraciones("reglas"))
+        self.assertTrue(all(x["postura"] for x in m.oportunidades("reglas")))

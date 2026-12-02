@@ -112,7 +112,11 @@ python -m unittest discover tests -v                    # tests
   revisión de Claude (antes si hay novedades) y, con las bolsas cerradas, para la próxima apertura.
   Las operaciones no tienen hora fija: solo se hacen si el decisor ve motivo.
 - Posiciones abiertas con P&L y reparto de la cartera.
-- **Razonamiento del agente** en cada decisión, incluidas las órdenes bloqueadas por riesgo.
+- **Qué ha hecho y por qué**: en cada decisión, cada compra y venta con su explicación, las
+  posiciones que mantiene y por qué, las órdenes que los límites de riesgo no dejaron pasar y
+  la visión general del decisor.
+- **Oportunidades**: la última opinión del decisor sobre cada valor (comprar, vigilar,
+  mantener, vender o evitar), con su interés de 1 a 5 y el motivo, de más a menos interesante.
 - Tabla de mercado con indicadores y la fuente de cada precio (real o sintético).
 - Historial de operaciones con comisión, beneficio realizado y motivo.
 
@@ -124,6 +128,7 @@ python -m unittest discover tests -v                    # tests
 | GET | `/api/historial` | Evolución del valor y de la referencia |
 | GET | `/api/operaciones?cuenta=agente` | Últimas operaciones de esa cartera |
 | GET | `/api/decisiones?cuenta=agente` | Razonamientos y rechazos de esa cartera |
+| GET | `/api/oportunidades?cuenta=agente` | Última opinión del decisor sobre cada valor |
 | POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
 | POST | `/api/reiniciar` | Vuelve a 1000 € |

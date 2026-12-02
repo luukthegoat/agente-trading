@@ -121,6 +121,11 @@ def decisiones(limite: int = 30, cuenta: str = "agente"):
     return _piloto().motor.storage.decisiones(limite, cuenta=_cuenta(cuenta))
 
 
+@app.get("/api/oportunidades")
+def oportunidades(cuenta: str = "agente"):
+    return _piloto().motor.oportunidades(_cuenta(cuenta))
+
+
 @app.post("/api/ciclo")
 async def ciclo(n: int = 1):
     motor = _piloto().motor

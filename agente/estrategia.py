@@ -82,28 +82,54 @@ class EstrategiaReglas:
 
     nombre = "reglas"
 
+    def __init__(self):
+        self.valoraciones: list[dict] = []   # opinión sobre cada valor en la última decisión
+
     def decidir(self, contexto: dict, cartera: Cartera, cfg: Config) -> tuple[list[Orden], str]:
         total = contexto["valor_total"]
         candidatos, ordenes, notas = [], [], []
+        valoraciones: dict[str, dict] = {}
+
+        def valora(s, postura, interes, motivo):
+            valoraciones[s] = {"simbolo": s, "postura": postura, "interes": interes, "motivo": motivo}
+
         for s, ind in contexto["indicadores"].items():
             if ind["sma50"] is None:
+                valora(s, "vigilar", 1, "Aún no hay histórico suficiente para las medias de 50 días.")
                 continue
             en_cartera = s in cartera.posiciones
             alcista = ind["tendencia"] == "alcista"
             mom, rsi = ind["momentum20"] or 0, ind["rsi14"] or 50
             cierre, sma20 = ind["cierre"], ind["sma20"]  # señales con el cierre: no cambian durante el día
             if en_cartera and not alcista and (mom < -0.04 or cierre < ind["sma50"] * 0.97):
-                ordenes.append(Orden(s, "venta", fraccion=1.0,
-                                     motivo=f"Tendencia bajista (SMA20<SMA50) y momentum {mom:+.1%}"))
+                motivo = f"Tendencia bajista (SMA20<SMA50) y momentum {mom:+.1%}"
+                ordenes.append(Orden(s, "venta", fraccion=1.0, motivo=motivo))
+                valora(s, "vender", 1, motivo + ": se sale del valor.")
             elif en_cartera and rsi > 78 and not cartera.posiciones[s].parcial:
-                ordenes.append(Orden(s, "venta", fraccion=0.3, motivo=f"Sobrecompra (RSI {rsi:.0f}), recoge parte"))
-            elif (not en_cartera and s not in contexto.get("en_enfriamiento", [])
-                  and alcista and mom > 0.04 and cierre > sma20 and 45 < rsi < 70):
+                motivo = f"Sobrecompra (RSI {rsi:.0f}), recoge parte"
+                ordenes.append(Orden(s, "venta", fraccion=0.3, motivo=motivo))
+                valora(s, "vender", 2, motivo + " y mantiene el resto.")
+            elif en_cartera:
+                valora(s, "mantener", 4 if alcista else 3,
+                       f"Sin señal de venta: tendencia {ind['tendencia']}, momentum {mom:+.1%}, RSI {rsi:.0f}.")
+            elif s in contexto.get("en_enfriamiento", []):
+                valora(s, "evitar", 1, "Vendido hace poco: espera unos días antes de recomprar.")
+            elif alcista and mom > 0.04 and cierre > sma20 and 45 < rsi < 70:
                 candidatos.append((mom, s, rsi))
+                valora(s, "vigilar", 4, f"Cumple las condiciones de compra (momentum {mom:+.1%}, RSI {rsi:.0f}), "
+                                        "pero hay otros candidatos con más fuerza o no queda hueco.")
+            elif alcista and rsi >= 70:
+                valora(s, "vigilar", 3, f"Tendencia alcista pero sobrecomprado (RSI {rsi:.0f}): mejor esperar un respiro.")
+            elif alcista:
+                valora(s, "vigilar", 3, f"Tendencia alcista, pero aún sin fuerza suficiente (momentum {mom:+.1%}).")
+            else:
+                valora(s, "evitar", 1 if mom < 0 else 2, f"Tendencia bajista (SMA20<SMA50), momentum {mom:+.1%}.")
         candidatos.sort(reverse=True)
         for mom, s, rsi in candidatos[:2]:
-            ordenes.append(Orden(s, "compra", importe=round(total * 0.20, 2),
-                                 motivo=f"Tendencia alcista, momentum {mom:+.1%}, RSI {rsi:.0f}"))
+            motivo = f"Tendencia alcista, momentum {mom:+.1%}, RSI {rsi:.0f}"
+            ordenes.append(Orden(s, "compra", importe=round(total * 0.20, 2), motivo=motivo))
+            valora(s, "comprar", 5, motivo + ": cumple todas las condiciones de compra.")
+        self.valoraciones = list(valoraciones.values())
         if not ordenes:
             notas.append("Sin señales claras: mantener posiciones y efectivo.")
         else:

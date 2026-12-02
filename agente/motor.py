@@ -418,7 +418,7 @@ class Motor:
         ejecutadas, rechazos, ops = self._operar(self.sombra, propuestas, "reglas", ctx, precios, abiertos)
         if ejecutadas or rechazos or self.ciclos % 10 == 0:
             self.storage.guardar_decision(self.mercado.fecha, "reglas", razonamiento, ejecutadas, rechazos,
-                                          cuenta="reglas")
+                                          cuenta="reglas", valoraciones=self.reglas_sombra.valoraciones)
         s = self.stats_sombra
         for op in ops:
             self.storage.guardar_operacion(op, cuenta="reglas")
@@ -463,7 +463,7 @@ class Motor:
             if turno_claude:
                 self._registrar_consulta(abiertos, ind, precios)
             decisor = self._decisor(turno_claude)
-            propuestas, razonamiento = [], ""
+            propuestas, razonamiento, valoraciones = [], "", []
             if decisor is not None:
                 if decisor is self.claude:
                     ctx["memoria"] = self.memoria()
@@ -473,6 +473,8 @@ class Motor:
                         ctx["noticias"] = noticias
                 try:
                     propuestas, razonamiento = decisor.decidir(ctx, self.cartera, self.cfg)
+                    v = getattr(decisor, "valoraciones", None)
+                    valoraciones = list(v) if isinstance(v, list) else []
                     if decisor is self.claude:
                         self.error_claude = None
                 except Exception as e:  # noqa: BLE001
@@ -493,13 +495,39 @@ class Motor:
             if ejecutadas or rechazos or turno_claude or (decisor is self.reglas and self.ciclos % 10 == 0):
                 self.storage.guardar_decision(fecha, nombre_decisor,
                                               razonamiento or "Sin turno del decisor: solo límites de riesgo.",
-                                              ejecutadas, rechazos)
+                                              ejecutadas, rechazos, valoraciones=valoraciones)
             self._ciclo_sombra(ind, precios, abiertos)
             self._registrar_valor()
             self._guardar()
             return {"ok": True, "fecha": fecha, "operaciones": len(ejecutadas)}
 
     # ---------------------------------------------------------------- vista
+    def oportunidades(self, cuenta: str = "agente") -> list[dict]:
+        """Última opinión del decisor sobre cada valor, de más a menos interesante para entrar."""
+        with self.lock:
+            c = self.sombra if cuenta == "reglas" else self.principal
+            vals = self.storage.ultimas_valoraciones(cuenta)
+            nombres = self.mercado.nombres()
+            precios = self.mercado.precios()
+            abiertos = self.mercado.abiertos()
+            orden = {"comprar": 0, "vigilar": 1, "mantener": 2, "vender": 3, "evitar": 4}
+            res = []
+            for s in self.mercado.simbolos:
+                ind = self.indicadores(s)
+                v = vals.get(s)
+                res.append({
+                    "simbolo": s, "nombre": nombres.get(s),
+                    "en_cartera": s in c.cartera.posiciones,
+                    "precio": round(precios[s], 2) if s in precios else None,
+                    "var_1d": ind.get("var_1d"), "tendencia": ind.get("tendencia"),
+                    "abierto": abiertos.get(s, False),
+                    "postura": v["postura"] if v else None, "interes": v["interes"] if v else None,
+                    "motivo": v["motivo"] if v else None, "fecha": v["fecha"] if v else None,
+                    "decisor": v["decisor"] if v else None,
+                })
+            res.sort(key=lambda x: (x["postura"] is None, orden.get(x["postura"], 9), -(x["interes"] or 0), x["simbolo"]))
+            return res
+
     def cuenta_atras(self, mercado_abierto: bool) -> dict:
         """Lo que está programado (las operaciones no lo están: dependen de lo que vea el decisor)."""
         res: dict = {"proxima_apertura": None, "claude_revision_seg": None, "claude_en_ciclos": None}

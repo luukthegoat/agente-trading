@@ -141,7 +141,7 @@ function pintarPestanas(e) {
     b.setAttribute("aria-pressed", String(b.dataset.cuenta === cuenta));
   });
   $("#nota-cuenta").hidden = cuenta !== "reglas";
-  $("#h-razonamiento").textContent = cuenta === "reglas" ? "Razonamiento de las reglas" : "Razonamiento del agente";
+  $("#h-razonamiento").textContent = cuenta === "reglas" ? "Qué han hecho las reglas y por qué" : "Qué ha hecho el agente y por qué";
 }
 
 document.querySelectorAll(".pestana").forEach((b) => (b.onclick = () => {
@@ -247,16 +247,62 @@ async function pintarGrafico() {
   }
 }
 
+const POSTURAS = {
+  comprar: { txt: "Comprar", cls: "pos" }, vender: { txt: "Vender", cls: "neg" }, mantener: { txt: "Mantener", cls: "" },
+  vigilar: { txt: "Vigilar", cls: "vigilar" }, evitar: { txt: "Evitar", cls: "suave" },
+};
+const estrellas = (n) => n ? "★".repeat(n) + "☆".repeat(5 - n) : "–";
+
+// Cada acción de una decisión con su explicación: compras y ventas ejecutadas, posiciones que
+// mantiene y órdenes que los límites de riesgo no dejaron pasar.
+function accionesDecision(x) {
+  const filas = x.ordenes.map((o) => {
+    const compra = o.accion === "compra";
+    const cuanto = compra ? eur(o.importe) : (o.fraccion >= 1 ? "toda la posición" : Math.round(o.fraccion * 100) + " %");
+    return `<li class="accion"><span class="chip ${compra ? "pos" : "neg"}">${compra ? "Compra" : "Venta"}</span>
+      <strong>${esc(o.simbolo)}</strong> <span class="meta">${cuanto}</span><div class="porque">${esc(o.motivo || "Sin explicación")}</div></li>`;
+  });
+  const operados = new Set(x.ordenes.map((o) => o.simbolo));
+  for (const v of x.valoraciones || []) {
+    if (v.postura !== "mantener" || operados.has(v.simbolo)) continue;
+    filas.push(`<li class="accion"><span class="chip">Mantiene</span> <strong>${esc(v.simbolo)}</strong>
+      <div class="porque">${esc(v.motivo)}</div></li>`);
+  }
+  for (const r of x.rechazos) {
+    filas.push(`<li class="accion"><span class="chip">⛔ No se hizo</span> <span class="porque">${esc(r)}</span></li>`);
+  }
+  return filas.length ? `<ul class="acciones">${filas.join("")}</ul>`
+    : `<div class="meta">No compra ni vende nada en esta decisión.</div>`;
+}
+
 async function pintarDecisiones() {
   const d = await api(`/api/decisiones?limite=30&cuenta=${cuenta}`);
   $("#decisiones").innerHTML = d.length ? d.map((x) => `
     <li><div class="meta">${esc(x.fecha)} · ${{ claude: "🧠 Claude", riesgo: "🛡 Límites de riesgo" }[x.decisor] || "📐 Reglas"}</div>
-    <div>${esc(x.razonamiento)}</div>
-    ${x.ordenes.map((o) => `<span class="chip ${o.accion === "compra" ? "pos" : "neg"}">${o.accion} ${esc(o.simbolo)}${o.accion === "compra" ? " " + eur(o.importe) : " " + Math.round(o.fraccion * 100) + " %"}</span>`).join("")}
-    ${x.rechazos.map((r) => `<span class="chip">⛔ ${esc(r)}</span>`).join("")}</li>`).join("")
+    ${accionesDecision(x)}
+    <div class="vision"><span class="meta">Visión general:</span> ${esc(x.razonamiento)}</div></li>`).join("")
     : cuenta === "reglas"
     ? `<li class="meta">La cartera de solo reglas aún no ha tomado decisiones. Decidirá en cuanto abra alguna bolsa.</li>`
     : `<li class="meta">El agente aún no ha tomado decisiones. Operará en cuanto abra alguna bolsa (Madrid 9:00–17:30, Nueva York 15:30–22:00, hora española).</li>`;
+}
+
+async function pintarOportunidades() {
+  const d = await api(`/api/oportunidades?cuenta=${cuenta}`);
+  const con = d.filter((x) => x.postura);
+  $("#nota-oportunidades").textContent = con.length
+    ? `Última opinión ${cuenta === "reglas" ? "de las reglas" : "del agente"} sobre cada valor, de más a menos interesante. `
+      + "«Comprar»: entra ahora o en cuanto abra su bolsa; «Vigilar»: interesante, pero aún no es el momento."
+    : `Aún no hay opiniones: aparecen la próxima vez que ${cuenta === "reglas" ? "decidan las reglas" : "decida el agente"}.`;
+  $("#t-oport tbody").innerHTML = d.map((x) => {
+    const p = POSTURAS[x.postura];
+    return `<tr><td><strong>${esc(x.simbolo)}</strong>${x.en_cartera ? ' <span class="chip">en cartera</span>' : ""}
+      <div class="meta">${esc(x.nombre || "")}</div></td>
+    <td>${p ? `<span class="chip ${p.cls}">${p.txt}</span>` : "–"}</td>
+    <td class="estrellas" title="${x.interes ? x.interes + " de 5" : ""}">${estrellas(x.interes)}</td>
+    <td class="porque">${esc(x.motivo || "")}</td>
+    <td>${num(x.precio)}</td><td class="${signo(x.var_1d)}">${pct(x.var_1d)}</td>
+    <td class="meta">${esc(x.fecha || "")}</td></tr>`;
+  }).join("");
 }
 
 async function pintarOperaciones() {
@@ -274,7 +320,7 @@ async function refrescar() {
     atras = { e, recibido: Date.now() };
     pintarCuentaAtras();
     pintarKPIs(e); pintarComparacion(e); pintarPosiciones(e); pintarMercado(e); pintarNoticias(e);
-    await Promise.all([pintarGrafico(), pintarDecisiones(), pintarOperaciones()]);
+    await Promise.all([pintarGrafico(), pintarDecisiones(), pintarOportunidades(), pintarOperaciones()]);
   } catch (err) {
     $("#avisos").innerHTML = `<div>No se pudo conectar con el servidor: ${esc(err.message)}</div>`;
   }

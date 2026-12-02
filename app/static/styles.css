@@ -41,6 +41,17 @@ td.motivo { text-align: left; white-space: normal; min-width: 220px; color: var(
 #decisiones { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
 #decisiones li { border-bottom: 1px solid var(--borde); padding: 8px 0; }
 #decisiones .meta { font-size: 12px; color: var(--suave); }
+#decisiones .acciones { list-style: none; margin: 4px 0; padding: 0; }
+#decisiones li.accion { border: 0; padding: 3px 0; }
+.porque { font-size: 13px; }
+#decisiones .accion .porque { margin: 1px 0 0 4px; color: var(--texto); }
+#decisiones .vision { font-size: 13px; color: var(--suave); margin-top: 4px; }
+#t-oport td.porque { text-align: left; min-width: 220px; max-width: 460px; white-space: normal; }
+#t-oport td:nth-child(2), #t-oport th:nth-child(2), #t-oport th:nth-child(4) { text-align: left; }
+#t-oport .estrellas { color: #d08a1e; letter-spacing: 1px; white-space: nowrap; }
+#t-oport .chip, #decisiones .chip { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--borde); margin: 2px 4px 0 0; }
+.chip.pos { border-color: var(--verde); } .chip.neg { border-color: var(--rojo); }
+.chip.vigilar { color: #d08a1e; border-color: #d08a1e; } .chip.suave { color: var(--suave); }
 #decisiones .chip { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--borde); margin: 2px 4px 0 0; }
 footer { margin-top: 16px; color: var(--suave); font-size: 12px; text-align: center; }
 @media (max-width: 760px) { .rejilla { grid-template-columns: 1fr; } .grafico { height: 220px; } }

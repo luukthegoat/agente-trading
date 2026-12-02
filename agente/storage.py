@@ -31,7 +31,8 @@ class Storage:
             # Las operaciones y decisiones que ya existían son todas de la cartera del agente.
             for sql in ("ALTER TABLE historial ADD COLUMN valor_reglas REAL",
                         "ALTER TABLE operaciones ADD COLUMN cuenta TEXT NOT NULL DEFAULT 'agente'",
-                        "ALTER TABLE decisiones ADD COLUMN cuenta TEXT NOT NULL DEFAULT 'agente'"):
+                        "ALTER TABLE decisiones ADD COLUMN cuenta TEXT NOT NULL DEFAULT 'agente'",
+                        "ALTER TABLE decisiones ADD COLUMN valoraciones TEXT NOT NULL DEFAULT '[]'"):
                 try:
                     self.con.execute(sql)
                 except sqlite3.OperationalError:
@@ -62,10 +63,23 @@ class Storage:
         self._x("INSERT INTO historial (fecha,valor,efectivo,invertido,referencia,valor_reglas)"
                 " VALUES (?,?,?,?,?,?)", (fecha, valor, efectivo, invertido, referencia, valor_reglas))
 
-    def guardar_decision(self, fecha, decisor, razonamiento, ordenes, rechazos, cuenta: str = "agente") -> None:
-        self._x("INSERT INTO decisiones (fecha,decisor,razonamiento,ordenes,rechazos,cuenta) VALUES (?,?,?,?,?,?)",
+    def guardar_decision(self, fecha, decisor, razonamiento, ordenes, rechazos, cuenta: str = "agente",
+                         valoraciones: list | None = None) -> None:
+        self._x("INSERT INTO decisiones (fecha,decisor,razonamiento,ordenes,rechazos,cuenta,valoraciones)"
+                " VALUES (?,?,?,?,?,?,?)",
                 (fecha, decisor, razonamiento, json.dumps(ordenes, ensure_ascii=False),
-                 json.dumps(rechazos, ensure_ascii=False), cuenta))
+                 json.dumps(rechazos, ensure_ascii=False), cuenta,
+                 json.dumps(valoraciones or [], ensure_ascii=False)))
+
+    def ultimas_valoraciones(self, cuenta: str = "agente", buscar: int = 200) -> dict[str, dict]:
+        """La valoración más reciente de cada valor (con la fecha y el decisor que la dio)."""
+        res: dict[str, dict] = {}
+        for f in self._q("SELECT fecha, decisor, valoraciones FROM decisiones WHERE cuenta = ?"
+                         " AND valoraciones != '[]' ORDER BY id DESC LIMIT ?", (cuenta, buscar)):
+            for v in json.loads(f["valoraciones"]):
+                if v.get("simbolo") and v["simbolo"] not in res:
+                    res[v["simbolo"]] = {**v, "fecha": f["fecha"], "decisor": f["decisor"]}
+        return res
 
     def set_estado(self, clave: str, valor) -> None:
         self._x("INSERT OR REPLACE INTO estado (clave, valor) VALUES (?, ?)", (clave, json.dumps(valor)))
@@ -89,6 +103,7 @@ class Storage:
         for f in filas:
             f["ordenes"] = json.loads(f["ordenes"])
             f["rechazos"] = json.loads(f["rechazos"])
+            f["valoraciones"] = json.loads(f.get("valoraciones") or "[]")
         return filas
 
     def resumen_operaciones(self, desde: str | None = None, cuenta: str = "agente") -> dict:
