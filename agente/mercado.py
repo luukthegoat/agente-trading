@@ -54,6 +54,7 @@ def _parsear_yahoo(simbolo: str, datos: dict) -> tuple[list[str], list[float], s
         "precio": meta.get("regularMarketPrice"),
         "ts": meta.get("regularMarketTime"),
         "periodo": (regular["start"], regular["end"]) if "start" in regular and "end" in regular else None,
+        "nombre": meta.get("longName") or meta.get("shortName"),
     }
     ts = res.get("timestamp") or []
     cierres = res["indicators"]["quote"][0]["close"]
@@ -251,6 +252,10 @@ class Mercado:
 
     def fuentes(self) -> dict[str, str]:
         return {s: serie.fuente for s, serie in self.series.items()}
+
+    def nombres(self) -> dict[str, str | None]:
+        """Nombre de la empresa según Yahoo (p. ej. «Banco Santander, S.A.»), si se conoce."""
+        return {s: serie.vivo.get("nombre") for s, serie in self.series.items()}
 
     # ------------------------------------------------------------- avanzar
     def avanzar(self) -> bool:

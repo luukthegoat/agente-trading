@@ -31,6 +31,7 @@ class Config:
     claude_max_dia: int = 12          # máximo de consultas a Claude al día
     claude_latido_min: int = 120      # en modo eventos, revisión aunque no pase nada (minutos; 0 = nunca)
     umbral_movimiento: float = 0.02   # en modo eventos, consulta si un valor se mueve este % desde la última
+    noticias: bool = True             # titulares recientes para Claude (solo en modo real)
     comision_pct: float = 0.1
     comision_min: float = 1.0
     intervalo_seg: float = 300.0      # 5 min en modo real; 3 s en replay si no se indica
@@ -74,6 +75,7 @@ class Config:
         c.claude_max_dia = max(1, int(e("CLAUDE_MAX_DIA") or c.claude_max_dia))
         c.claude_latido_min = max(0, int(e("CLAUDE_REVISION_MIN") or c.claude_latido_min))
         c.umbral_movimiento = float(e("UMBRAL_MOVIMIENTO_PCT") or c.umbral_movimiento * 100) / 100
+        c.noticias = (e("NOTICIAS") or "true").lower() in ("1", "true", "si", "sí", "yes")
         c.comision_pct = float(e("COMISION_PCT", c.comision_pct))
         c.comision_min = float(e("COMISION_MIN", c.comision_min))
         c.intervalo_seg = float(e("INTERVALO_SEG") or (300 if c.modo_mercado == "real" else 3))

@@ -32,6 +32,13 @@ Con el piloto automático, cada 5 minutos el agente:
      Como mucho 12 veces al día (`CLAUDE_MAX_DIA`). Con `CLAUDE_MODO=ciclos` se le consulta cada
      `CLAUDE_CADA` ciclos, como antes. Entre consultas, o si Claude falla, no se proponen órdenes:
      solo actúan los límites de riesgo (mezclar decisores provocaba compras y ventas contradictorias).
+
+     **Noticias**: en cada consulta (solo en modo real) Claude recibe hasta 3 titulares de los
+     últimos 3 días por valor, sacados gratis del buscador de Yahoo Finance y refrescados como
+     mucho cada 30 min. Los valores de EE. UU. se buscan por ticker y los demás por nombre de
+     empresa. Se le pide contrastarlos con los indicadores y no operar solo por un titular.
+     Solo ve titulares, no el artículo. Se ven en el panel en «Noticias que ve Claude».
+     `NOTICIAS=false` las desactiva. La cartera de solo reglas no usa noticias.
    - **Reglas** si no hay clave: siguen tendencia y momentum y venden debilidad.
 5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
    efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 días sin recomprar
@@ -130,6 +137,7 @@ agente/
 ├── broker.py         # ejecución de órdenes (hoy: simulado)
 ├── estrategia.py     # reglas + límites de riesgo
 ├── claude_agente.py  # decisor con Claude (salida JSON validada)
+├── noticias.py       # titulares recientes de Yahoo Finance para Claude
 ├── motor.py          # ciclo completo y resumen
 ├── storage.py        # SQLite
 └── main.py           # CLI

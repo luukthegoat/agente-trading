@@ -57,6 +57,12 @@ dialog input { width: 100%; font: inherit; padding: 8px; border-radius: 6px; bor
 .meta { font-size: 12px; }
 #btn-claude.conectado { color: var(--verde); border-color: var(--verde); }
 .nota { color: var(--suave); margin: 8px 0 0; }
+#noticias { list-style: none; margin: 8px 0 0; padding: 0; columns: 2 380px; column-gap: 24px; }
+#noticias > li { break-inside: avoid; margin-bottom: 10px; }
+#noticias ul { margin: 4px 0 0; padding-left: 18px; }
+#noticias li li { margin-bottom: 4px; font-size: 13px; }
+#noticias a { color: inherit; }
+#noticias .meta { font-size: 12px; color: var(--suave); white-space: nowrap; }
 .pestanas { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .pestana { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 14px; border-radius: 10px; border: 2px solid var(--borde); }
 .pestana .p-titulo { font-weight: 600; }

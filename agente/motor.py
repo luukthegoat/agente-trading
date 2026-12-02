@@ -18,6 +18,7 @@ from .config import Config
 from .estrategia import EstrategiaReglas, Orden, salidas_obligatorias, validar
 from .mercado import Mercado
 from .metricas import metricas
+from .noticias import Noticias
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ class Motor:
         self.limite_consultas = False
         self.sombra_desde: str | None = None     # desde cuándo existe la cartera paralela
         self.stats_sombra: dict = {}
+        self.noticias = Noticias()
         self.mercado.cargar()
         self._restaurar()
 
@@ -426,6 +428,18 @@ class Motor:
                 s["cerradas"] = s.get("cerradas", 0) + 1
                 s["ganadoras"] = s.get("ganadoras", 0) + (op.pnl > 0)
 
+    def titulares(self, forzar: bool = False) -> dict[str, list[dict]]:
+        """Titulares recientes para Claude: {simbolo: [{titulo, fuente, hace}]}. Solo en modo real."""
+        if not self.cfg.noticias or self.mercado.modo != "real":
+            return {}
+        try:
+            todos = self.noticias.obtener(self.mercado.simbolos, self.mercado.nombres(), forzar)
+        except Exception as e:  # noqa: BLE001 - sin noticias se decide igual
+            log.info("Sin noticias: %s", e)
+            return {}
+        return {s: [{k: n[k] for k in ("titulo", "fuente", "hace")} for n in lista]
+                for s, lista in todos.items() if lista and s in self.mercado.simbolos}
+
     def ciclo(self) -> dict:
         with self.lock:
             if not self.mercado.avanzar():
@@ -452,6 +466,9 @@ class Motor:
                 if decisor is self.claude:
                     ctx["memoria"] = self.memoria()
                     ctx["motivo_consulta"] = motivos
+                    noticias = self.titulares()
+                    if noticias:
+                        ctx["noticias"] = noticias
                 try:
                     propuestas, razonamiento = decisor.decidir(ctx, self.cartera, self.cfg)
                     if decisor is self.claude:
@@ -586,6 +603,10 @@ class Motor:
                     "perdida_max": self.cfg.perdida_max,
                 },
                 "cuenta_atras": self.cuenta_atras(any(abiertos.values())),
+                "noticias": ({} if reglas or not self.cfg.noticias else
+                             {s: l for s, l in self.noticias.titulares.items() if l}),
+                "noticias_hora": (horario.hora_local(self.noticias.actualizado)
+                                  if self.noticias.actualizado and not reglas else None),
                 "fin_historico": self.mercado.agotado,
                 "avisos": avisos,
             }

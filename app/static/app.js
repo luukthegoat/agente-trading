@@ -192,6 +192,21 @@ function pintarPosiciones(e) {
   }
 }
 
+function pintarNoticias(e) {
+  const panel = $("#panel-noticias");
+  panel.hidden = e.cuenta === "reglas" || e.config.decisor !== "claude" || e.config.modo_mercado !== "real";
+  if (panel.hidden) return;
+  const valores = Object.entries(e.noticias || {});
+  $("#nota-noticias").textContent = valores.length
+    ? `Titulares de Yahoo Finance (últimos 3 días) que Claude recibe al decidir. Actualizados: ${e.noticias_hora}.`
+    : "Aún no hay titulares: se leen la próxima vez que Claude decida.";
+  const enlace = (n) => /^https:\/\//.test(n.enlace || "")
+    ? `<a href="${esc(n.enlace)}" target="_blank" rel="noopener noreferrer">${esc(n.titulo)}</a>` : esc(n.titulo);
+  $("#noticias").innerHTML = valores.map(([s, lista]) => `
+    <li><strong>${esc(s)}</strong><ul>${lista.map((n) => `
+      <li>${enlace(n)} <span class="meta">${esc(n.fuente)} · hace ${esc(n.hace)}</span></li>`).join("")}</ul></li>`).join("");
+}
+
 function pintarMercado(e) {
   $("#t-mercado tbody").innerHTML = e.mercado.map((m) => `
     <tr><td>${esc(m.simbolo)}</td><td>${num(m.precio)}</td><td class="${signo(m.var_1d)}">${pct(m.var_1d)}</td>
@@ -257,7 +272,7 @@ async function refrescar() {
     pintarPestanas(e);
     atras = { e, recibido: Date.now() };
     pintarCuentaAtras();
-    pintarKPIs(e); pintarComparacion(e); pintarPosiciones(e); pintarMercado(e);
+    pintarKPIs(e); pintarComparacion(e); pintarPosiciones(e); pintarMercado(e); pintarNoticias(e);
     await Promise.all([pintarGrafico(), pintarDecisiones(), pintarOperaciones()]);
   } catch (err) {
     $("#avisos").innerHTML = `<div>No se pudo conectar con el servidor: ${esc(err.message)}</div>`;

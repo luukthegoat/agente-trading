@@ -12,6 +12,7 @@ from agente.cartera import Cartera
 from agente.config import Config
 from agente.estrategia import Orden, salidas_obligatorias, validar
 from agente.motor import Motor
+from agente.noticias import Noticias, seleccionar, termino_busqueda
 from agente.mercado import Mercado, _parsear_yahoo
 from agente.storage import Storage
 
@@ -21,6 +22,7 @@ def cfg_test():
     c.modo_decision = "reglas"
     c.fuente_precios = "sintetico"
     c.modo_mercado = "replay"
+    c.noticias = False   # los tests no salen a internet
     return c
 
 
@@ -649,3 +651,56 @@ class TestAjustes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNoticias(unittest.TestCase):
+    AHORA = 1_800_000_000
+
+    def nota(self, titulo, horas, rel):
+        return {"title": titulo, "publisher": "Reuters", "providerPublishTime": self.AHORA - horas * 3600,
+                "relatedTickers": rel, "link": "https://example.com/" + titulo}
+
+    def test_termino_de_busqueda(self):
+        self.assertEqual(termino_busqueda("AAPL", "Apple Inc."), "AAPL")
+        self.assertEqual(termino_busqueda("SAN.MC", "Banco Santander, S.A."), "Banco Santander")
+        self.assertEqual(termino_busqueda("IBE.MC", "Iberdrola, S.A."), "Iberdrola")
+        self.assertEqual(termino_busqueda("ITX.MC", None), "ITX.MC")
+
+    def test_seleccion_prioriza_las_propias_y_recientes(self):
+        lista = [self.nota("vieja", 100, ["AAPL"]), self.nota("generica", 1, ["MSFT", "AAPL", "NVDA", "AMZN"]),
+                 self.nota("propia", 5, ["AAPL"]), self.nota("propia", 6, ["AAPL"]),  # duplicada
+                 self.nota("otra", 2, ["TSLA"])]
+        res = seleccionar("AAPL", lista, self.AHORA)
+        self.assertEqual([n["titulo"] for n in res], ["propia", "generica", "otra"])
+        self.assertEqual(res[0]["hace"], "5 h")
+
+    def test_cache_y_fallos(self):
+        llamadas = []
+
+        def buscar(termino):
+            llamadas.append(termino)
+            if termino == "SPY":
+                raise OSError("sin red")
+            return [self.nota("Resultados " + termino, 1, [])]
+        n = Noticias(buscar)
+        with mock.patch("agente.noticias.time.time", return_value=self.AHORA):
+            r = n.obtener(["AAPL", "SPY"], {})
+            n.obtener(["AAPL", "SPY"], {})   # dentro de los 30 min: caché
+        self.assertEqual(len(llamadas), 2)
+        self.assertEqual(r["AAPL"][0]["titulo"], "Resultados AAPL")
+        self.assertNotIn("SPY", r)
+        self.assertIn("SPY", n.error)
+
+    def test_claude_recibe_titulares_solo_en_modo_real(self):
+        tmp = tempfile.mkdtemp()
+        cfg = cfg_test()
+        cfg.db_path = os.path.join(tmp, "t.db")
+        cfg.noticias = True
+        m = Motor(cfg)
+        self.assertEqual(m.titulares(), {})   # replay: fechas pasadas, las noticias de hoy no cuadran
+        m.mercado.modo = "real"
+        s = m.mercado.simbolos[0]
+        m.noticias = Noticias(lambda t: [self.nota("Titular de " + t, 1, [])])
+        with mock.patch("agente.noticias.time.time", return_value=self.AHORA):
+            res = m.titulares()
+        self.assertEqual(res[s], [{"titulo": "Titular de " + s, "fuente": "Reuters", "hace": mock.ANY}])
