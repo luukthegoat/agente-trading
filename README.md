@@ -103,6 +103,22 @@ MODO_MERCADO=replay python -m agente.main --ciclos 120 --reiniciar --reglas   # 
 python -m unittest discover tests -v                    # tests
 ```
 
+### Simulación de años anteriores (backtest)
+
+```bash
+python -m agente.simulacion --anos 2            # Claude (principal) frente a las reglas (paralela) y el SPY
+python -m agente.simulacion --anos 2 --reglas   # solo reglas, sin gastar API
+```
+
+Recorre el histórico real sesión a sesión. Cada decisor solo ve los cierres hasta ese día. Claude
+los recibe **a ciegas**, para que no use lo que sabe de cómo fue el mercado:
+- los valores van con nombres ocultos (VALOR_A, VALOR_B...);
+- no hay fechas, solo el número de sesión;
+- los precios están reescalados a base 100.
+
+No hay noticias, porque Yahoo solo da las de los últimos días. Hace una consulta a Claude por
+sesión, unas 500 en dos años. Los resultados (JSON y base de datos) quedan en `simulaciones/`.
+
 ## El panel
 
 - Valor de la cartera, rentabilidad, efectivo y máxima caída.

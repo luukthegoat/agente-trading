@@ -899,3 +899,29 @@ _cargar_original = Mercado.cargar
 def _cargar_con_fx(self, rango="1y"):
     _cargar_original(self, rango)
     self.eurusd = 1.16
+
+
+class TestSimulacion(unittest.TestCase):
+    """En la simulación histórica Claude no ve nombres, fechas ni precios reales."""
+
+    def test_anonimiza_y_traduce(self):
+        from agente.simulacion import AgenteCiego
+        with mock.patch("agente.mercado._descargar_yahoo", side_effect=_yahoo_falso()):
+            mk = Mercado(["AAPL", "SAN.MC"], fuente="auto", modo="replay", moneda="USD")
+            mk.cargar()
+        with mock.patch("agente.claude_agente.AgenteClaude.__init__", return_value=None):
+            c = AgenteCiego(cfg_test(), mk)
+        ctx = {"fecha": mk.fecha, "indicadores": {"AAPL": {"precio": mk.precios()["AAPL"], "rsi14": 50}},
+               "posiciones": {"SAN.MC": {"coste_medio": mk.precios()["SAN.MC"], "cantidad": 1}},
+               "en_enfriamiento": ["AAPL"],
+               "memoria": {"operaciones_recientes": [{"fecha": mk.fecha, "simbolo": "AAPL",
+                                                      "precio": mk.precios()["AAPL"], "motivo": "compra AAPL"}]}}
+        texto = str(c._anon(ctx))
+        for real in ("AAPL", "SAN.MC", mk.fecha[:4]):
+            self.assertNotIn(real, texto)
+        a = c._anon(ctx)
+        alias = c.alias["AAPL"]
+        self.assertEqual(a["indicadores"][alias]["precio"], 100.0)
+        self.assertEqual(a["posiciones"][c.alias["SAN.MC"]]["coste_medio"], 100.0)
+        self.assertEqual(a["indicadores"][alias]["rsi14"], 50)
+        self.assertEqual(c._real(f"compro {alias}"), "compro AAPL")
