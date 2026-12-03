@@ -65,11 +65,15 @@ async function guardarAjustes(datos) {
   await refrescar();
 }
 
+const NOMBRE_DECISOR = { hibrido: "Claude + reglas", claude: "Claude", reglas: "reglas" };
+const conClaude = (e) => e.config.decisor === "claude" || e.config.decisor === "hibrido";
+
 function pintarKPIs(e) {
   prepararControles(e);
   const real = e.config.modo_mercado === "real";
-  const consultas = e.config.decisor === "claude" ? ` · ${e.config.consultas_hoy}/${e.config.claude_max_dia} consultas hoy` : "";
-  $("#cfg").textContent = `Decisor: ${e.config.decisor}${e.config.modelo ? " (" + e.config.modelo + ")" : ""}${consultas} · broker: ${e.config.broker} · ${real ? "mercado real" : "histórico (pruebas)"}`;
+  const consultas = conClaude(e) ? ` · ${e.config.consultas_hoy}/${e.config.claude_max_dia} consultas hoy` : "";
+  const revision = e.config.ultima_revision ? ` · plan revisado el ${e.config.ultima_revision} (cada ${e.config.rebalanceo_dias} días)` : "";
+  $("#cfg").textContent = `Decisor: ${NOMBRE_DECISOR[e.config.decisor] || e.config.decisor}${revision}${e.config.modelo ? " (" + e.config.modelo + ")" : ""}${consultas} · broker: ${e.config.broker} · ${real ? "mercado real" : "histórico (pruebas)"}`;
   const est = $("#estado-mercado");
   if (real) {
     est.className = "estado " + (e.mercado_abierto ? "abierto" : "cerrado");
@@ -123,11 +127,11 @@ function pintarCuentaAtras() {
   else partes.push("⏸ Piloto automático en pausa");
   if (ca.proxima_apertura)
     partes.push(`🔔 Abre ${esc(ca.proxima_apertura.bolsa)} en <strong>${duracion(ca.proxima_apertura.seg - pasado)}</strong> (${esc(ca.proxima_apertura.hora)}, sin contar festivos)`);
-  else if (e.config.decisor === "claude" && ca.claude_revision_seg != null)
+  else if (conClaude(e) && ca.claude_revision_seg != null)
     partes.push(`🧠 Claude: revisión como tarde en <strong>${duracion(ca.claude_revision_seg - pasado)}</strong>, antes si hay novedades`);
-  else if (e.config.decisor === "claude" && ca.claude_en_ciclos != null)
+  else if (conClaude(e) && ca.claude_en_ciclos != null)
     partes.push(`🧠 Claude decide dentro de <strong>${ca.claude_en_ciclos}</strong> comprobación(es)`);
-  partes.push("Solo se opera si el decisor ve motivo; el stop-loss actúa en cualquier comprobación.");
+  partes.push("Las reglas revisan el plan cada dos semanas y solo operan entre medias si Claude lo pide; el stop-loss actúa en cualquier comprobación.");
   $("#cuenta-atras").innerHTML = partes.map((p) => `<span>${p}</span>`).join("");
 }
 setInterval(pintarCuentaAtras, 1000);
@@ -137,7 +141,7 @@ function pintarPestanas(e) {
     $(`#p-${n}-valor`).textContent = dinero(c.valor);
     $(`#p-${n}-rent`).innerHTML = `<span class="${signo(c.rentabilidad)}">${pct(c.rentabilidad)}</span> · ${c.posiciones} posiciones`;
   }
-  $("#p-agente-dec").textContent = e.config.decisor === "claude" ? "(Claude)" : "(reglas: Claude no conectado)";
+  $("#p-agente-dec").textContent = { hibrido: "(Claude + reglas)", claude: "(Claude)" }[e.config.decisor] || "(reglas: Claude no conectado)";
   document.querySelectorAll(".pestana").forEach((b) => {
     b.classList.toggle("activa", b.dataset.cuenta === cuenta);
     b.setAttribute("aria-pressed", String(b.dataset.cuenta === cuenta));
@@ -156,7 +160,7 @@ function pintarComparacion(e) {
   const c = e.comparacion;
   if (!c) return;
   const filas = [
-    [c.claude_activo ? "🧠 Agente (Claude)" : "📐 Agente (reglas)", c.agente],
+    [c.claude_activo ? `🧠 Agente (${NOMBRE_DECISOR[e.config.decisor] || "Claude"})` : "📐 Agente (reglas)", c.agente],
     ["📐 Solo reglas", c.reglas],
     ["📈 Comprar y mantener SPY", c.spy],
   ];
@@ -167,7 +171,9 @@ function pintarComparacion(e) {
     <td>${m.operaciones ?? "–"}</td><td>${m.comisiones == null ? "–" : dinero(m.comisiones)}</td></tr>`).join("");
   const dias = c.agente.dias;
   $("#comp-nota").textContent = (c.claude_activo
-      ? "Misma cartera de partida y mismos precios; la única diferencia es quién decide."
+      ? (e.config.decisor === "hibrido"
+        ? "Mismas reglas, mismos precios; la única diferencia es la opinión de Claude."
+        : "Misma cartera de partida y mismos precios; la única diferencia es quién decide.")
       : "Sin Claude conectado, las dos carteras siguen las mismas reglas y deberían coincidir.")
     + ` Desde ${c.desde ?? "–"} (${dias} día${dias === 1 ? "" : "s"}).`
     + (dias < 5 ? " Sharpe y volatilidad aparecen con 5 días de datos; para sacar conclusiones hacen falta semanas." : "");
@@ -196,7 +202,7 @@ function pintarPosiciones(e) {
 
 function pintarNoticias(e) {
   const panel = $("#panel-noticias");
-  panel.hidden = e.cuenta === "reglas" || e.config.decisor !== "claude" || e.config.modo_mercado !== "real";
+  panel.hidden = e.cuenta === "reglas" || !conClaude(e) || e.config.modo_mercado !== "real";
   if (panel.hidden) return;
   const valores = Object.entries(e.noticias || {});
   $("#nota-noticias").textContent = valores.length
@@ -280,7 +286,7 @@ function accionesDecision(x) {
 async function pintarDecisiones() {
   const d = await api(`/api/decisiones?limite=30&cuenta=${cuenta}`);
   $("#decisiones").innerHTML = d.length ? d.map((x) => `
-    <li><div class="meta">${esc(x.fecha)} · ${{ claude: "🧠 Claude", riesgo: "🛡 Límites de riesgo" }[x.decisor] || "📐 Reglas"}</div>
+    <li><div class="meta">${esc(x.fecha)} · ${{ claude: "🧠 Opinión de Claude", hibrido: "📐 Reglas con la opinión de Claude", riesgo: "🛡 Límites de riesgo" }[x.decisor] || "📐 Reglas"}</div>
     ${accionesDecision(x)}
     <div class="vision"><span class="meta">Visión general:</span> ${esc(x.razonamiento)}</div></li>`).join("")
     : cuenta === "reglas"

@@ -1,6 +1,6 @@
 # Agente de trading (dinero ficticio, precios reales)
 
-Agente de IA que gestiona una cartera **ficticia** de **1000 $** comprando y vendiendo al
+Agente de IA que gestiona una cartera **ficticia** (`CAPITAL_INICIAL`, en dólares) comprando y vendiendo al
 **precio real del momento** (Yahoo Finance), con un panel web para ver qué hace y por qué.
 Está pensado como paso previo a conectar un broker: la ejecución va en un módulo aparte.
 
@@ -17,13 +17,24 @@ Con el piloto automático, cada 5 minutos el agente:
    `MONEDA=EUR` lo deja todo en euros. Al cambiar de moneda, la cartera guardada y su historial
    se convierten al tipo de cambio de ese momento.
    En modo real **nunca opera con precios inventados**: si Yahoo no responde, no negocia ese valor.
-3. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 días, volatilidad. Se calculan con los
+3. **Calcula indicadores**: SMA20/SMA50, RSI14, momentum a 20 y 60 sesiones, volatilidad. Se calculan con los
    **cierres de días anteriores**, así que no cambian durante la sesión; el precio en vivo solo se usa
    para ejecutar y para el stop-loss.
-4. **Decide un solo decisor**:
-   - **Claude** (`claude-haiku-5-5` por defecto, ~0,05 céntimos por decisión) si hay
-     `ANTHROPIC_API_KEY`: devuelve órdenes en JSON validado, con su razonamiento. Se le consulta
-     **cuando hay novedades** (`CLAUDE_MODO=eventos`, por defecto):
+4. **Decide: Claude opina y las reglas ejecutan** (modo híbrido, `MODO_DECISION=auto` o `hibrido`):
+   - **Las reglas** llevan la cartera con una **rotación por momentum**: cada 14 días
+     (`REBALANCEO_DIAS`) revisan el plan y se quedan con los **4 valores** (`N_POSICIONES`) con más
+     momentum a 60 sesiones que cotizan por encima de su media de 50, a partes iguales (~23 % cada
+     uno). Entre revisiones no operan: pocas comisiones y no persiguen el ruido. La revisión espera
+     a que estén abiertas las dos bolsas, para vender y comprar a la vez.
+   - **Claude** (`claude-haiku-5-5` por defecto) no da órdenes: da su **opinión sobre cada valor**
+     (postura e interés de 1 a 5), con indicadores, el ranking de las reglas y noticias, y el
+     sistema la aplica:
+     - «vender» o «evitar» saca el valor del plan y, si está en cartera, se vende ya;
+     - el interés sube o baja el valor en el ranking (cada punto sobre 3 = 5 puntos de momentum);
+     - «comprar» con interés 4–5 compra ya si hay hueco y el valor está sobre su media de 50.
+
+     Sus opiniones valen 5 días. Si Claude falla o no hay clave, las reglas siguen solas.
+     Se le consulta **cuando hay novedades** (`CLAUDE_MODO=eventos`):
      - al arrancar y al empezar cada sesión;
      - cuando abre una bolsa;
      - si un valor se mueve un 2 % o más desde la última consulta (`UMBRAL_MOVIMIENTO_PCT`);
@@ -31,9 +42,7 @@ Con el piloto automático, cada 5 minutos el agente:
      - si un valor cambia de tendencia;
      - y, aunque no pase nada, cada 2 horas (`CLAUDE_REVISION_MIN`).
 
-     Como mucho 12 veces al día (`CLAUDE_MAX_DIA`). Con `CLAUDE_MODO=ciclos` se le consulta cada
-     `CLAUDE_CADA` ciclos, como antes. Entre consultas, o si Claude falla, no se proponen órdenes:
-     solo actúan los límites de riesgo (mezclar decisores provocaba compras y ventas contradictorias).
+     Como mucho 12 veces al día (`CLAUDE_MAX_DIA`).
 
      **Noticias**: en cada consulta (solo en modo real) Claude recibe hasta 3 titulares de los
      últimos 3 días por valor, sacados gratis del buscador de Yahoo Finance y refrescados como
@@ -45,13 +54,18 @@ Con el piloto automático, cada 5 minutos el agente:
      vez). Los artículos de pago se quedan en titular. Se ven en el panel en «Noticias que ve
      Claude», con la marca «leída» en los que ha leído.
      `NOTICIAS=false` las desactiva. La cartera de solo reglas no usa noticias.
-   - **Reglas** si no hay clave: siguen tendencia y momentum y venden debilidad.
-5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 10 % en
-   efectivo, stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 días sin recomprar
-   tras vender, sin apalancamiento ni cortos, **máx. 4 operaciones al día** (`MAX_OPERACIONES_DIA`),
+   - Otros modos: `MODO_DECISION=reglas` (solo la rotación) o `claude` (Claude da las órdenes
+     él solo; en la simulación de 2 años fue demasiado prudente y se quedó casi todo en efectivo).
+   - **Por qué así**: en el histórico de 2022 a 2026 la rotación por momentum ganó al SPY con menos
+     caída. Las reglas anteriores (comprar fuerza a diario) perdían dinero en comisiones. Claude solo
+     con precios fue prudente de más. Juntos, cada uno hace lo que mejor se le da: las reglas,
+     estar invertido en lo que sube; Claude, ver lo que los números no dicen.
+5. **Aplica límites de riesgo** que ningún decisor puede saltarse: máx. 25 % por valor, mín. 5 % en
+   efectivo (`MIN_EFECTIVO_PCT`), stop-loss −8 %, toma de beneficios parcial +20 % (una vez), 10 días sin recomprar
+   tras vender, sin apalancamiento ni cortos, **máx. 8 operaciones al día** (`MAX_OPERACIONES_DIA`),
    **3 días mínimos en cartera** antes de vender salvo stop-loss (`MIN_DIAS_POSICION`), y
    **freno de pérdidas**: con −25 % sobre el capital inicial solo puede vender.
-6. **Recuerda**: a Claude se le pasan sus últimas 5 decisiones (lo ejecutado y lo rechazado) y las
+6. **Recuerda**: a Claude se le pasan sus últimas 5 opiniones y las
    últimas 10 operaciones, para que siga un plan en vez de empezar de cero en cada turno.
 7. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
    comisión (0,1 %, mínimo 1 $). Todo queda en SQLite (`trading.db`).
@@ -106,8 +120,10 @@ python -m unittest discover tests -v                    # tests
 ### Simulación de años anteriores (backtest)
 
 ```bash
-python -m agente.simulacion --anos 2            # Claude (principal) frente a las reglas (paralela) y el SPY
-python -m agente.simulacion --anos 2 --reglas   # solo reglas, sin gastar API
+python -m agente.simulacion --anos 2                 # híbrido (principal) frente a solo reglas y el SPY
+python -m agente.simulacion --anos 2 --solo-claude   # Claude da las órdenes él solo
+python -m agente.simulacion --anos 2 --reglas        # solo reglas, sin gastar API
+python -m agente.simulacion --anos 2 --capital 10839 # con otro capital
 ```
 
 Recorre el histórico real sesión a sesión. Cada decisor solo ve los cierres hasta ese día. Claude
@@ -149,7 +165,7 @@ sesión, unas 500 en dos años. Los resultados (JSON y base de datos) quedan en 
 | GET | `/api/oportunidades?cuenta=agente` | Última opinión del decisor sobre cada valor |
 | POST | `/api/ciclo?n=1` | Comprueba ahora (real) o avanza n sesiones (replay) |
 | POST | `/api/auto?activo=true&velocidad=3` | Piloto automático |
-| POST | `/api/reiniciar` | Vuelve a 1000 $ |
+| POST | `/api/reiniciar` | Vuelve al capital inicial |
 | POST | `/api/ajustes` | `{"modelo": "claude-sonnet-5-5", "claude_modo": "eventos"}` (o `"ciclos"` con `"claude_cada": 3`): guarda en `.env` y aplica sin reiniciar |
 
 ## Estructura

@@ -28,6 +28,7 @@ MEMORIA_DECISIONES = 5   # decisiones anteriores de Claude que se le recuerdan
 MEMORIA_OPERACIONES = 10
 
 
+OPINION_DIAS = 5         # días que vale una opinión de Claude en el modo híbrido
 MARGEN_ALERTA = 0.02     # avisar a Claude cuando una posición esté a 2 puntos del stop/take-profit
 
 
@@ -52,6 +53,7 @@ class Cuenta:
         self.ultima_venta: dict[str, str] = {}   # símbolo -> día de la última venta total
         self.apertura: dict[str, str] = {}       # símbolo -> día en que se abrió la posición
         self.ops_dia: dict = {}                  # {"dia": AAAA-MM-DD, "n": operaciones del decisor ese día}
+        self.rebalanceo: str | None = None       # día de la última revisión del plan de las reglas
 
     @property
     def cartera(self) -> Cartera:
@@ -59,13 +61,14 @@ class Cuenta:
 
     def a_dict(self) -> dict:
         return {"cartera": self.cartera.a_dict(), "ultima_venta": self.ultima_venta,
-                "apertura": self.apertura, "ops_dia": self.ops_dia}
+                "apertura": self.apertura, "ops_dia": self.ops_dia, "rebalanceo": self.rebalanceo}
 
     def cargar(self, d: dict) -> None:
         self.cartera.cargar_dict(d["cartera"])
         self.ultima_venta = dict(d.get("ultima_venta") or {})
         self.apertura = dict(d.get("apertura") or {})
         self.ops_dia = dict(d.get("ops_dia") or {})
+        self.rebalanceo = d.get("rebalanceo")
 
     def vaciar(self, capital: float) -> None:
         self.cargar({"cartera": {"efectivo": capital, "posiciones": {}}})
@@ -101,6 +104,7 @@ class Motor:
         self.limite_consultas = False
         self.sombra_desde: str | None = None     # desde cuándo existe la cartera paralela
         self.stats_sombra: dict = {}
+        self.opiniones: dict[str, dict] = {}    # híbrido: última opinión de Claude por valor (con su día)
         self.noticias = Noticias()
         self.mercado.cargar()
         self._restaurar()
@@ -153,7 +157,9 @@ class Motor:
         self.principal.cargar({"cartera": guardada,
                                "ultima_venta": self.storage.get_estado("ultima_venta", {}),
                                "apertura": self.storage.get_estado("apertura", {}),
-                               "ops_dia": self.storage.get_estado("ops_dia", {})})
+                               "ops_dia": self.storage.get_estado("ops_dia", {}),
+                               "rebalanceo": self.storage.get_estado("rebalanceo")})
+        self.opiniones = self.storage.get_estado("opiniones", {}) or {}
         self.mercado.restaurar(self.storage.get_estado("mercado", {}))
         self.ciclos = self.storage.get_estado("ciclos", 0)
         self.consultas_dia = self.storage.get_estado("consultas_dia", {}) or {}
@@ -211,6 +217,8 @@ class Motor:
         self.storage.set_estado("ultima_venta", p.ultima_venta)
         self.storage.set_estado("apertura", p.apertura)
         self.storage.set_estado("ops_dia", p.ops_dia)
+        self.storage.set_estado("rebalanceo", p.rebalanceo)
+        self.storage.set_estado("opiniones", self.opiniones)
         self.storage.set_estado("sombra", self.sombra.a_dict())
         self.storage.set_estado("sombra_desde", self.sombra_desde)
         self.storage.set_estado("stats_sombra", self.stats_sombra)
@@ -230,6 +238,7 @@ class Motor:
             self.ciclos = 0
             self.ultima_consulta = None
             self.consultas_dia = {}
+            self.opiniones = {}
             self.mercado.cargar()
             self._ref_inicio = None
             self._iniciar_sombra()
@@ -262,10 +271,10 @@ class Motor:
         """En real, las señales salen de los cierres de días anteriores y el precio en vivo solo
         se usa como precio actual: así no cambian de un ciclo a otro dentro de la misma sesión."""
         if self.cfg.modo_mercado == "real":
-            h = self.mercado.historia(simbolo, 61)
+            h = self.mercado.historia(simbolo, 131)
             if len(h) > 1:
                 return indicadores.resumen(h[:-1], vivo=h[-1])
-        return indicadores.resumen(self.mercado.historia(simbolo, 60))
+        return indicadores.resumen(self.mercado.historia(simbolo, 130))
 
     def _ops_hoy(self, cuenta: Cuenta) -> int:
         return cuenta.ops_dia["n"] if cuenta.ops_dia.get("dia") == self.mercado.dia else 0
@@ -459,16 +468,77 @@ class Motor:
             operaciones.append(op)
         return ejecutadas, rechazos, operaciones
 
+    def _toca_rebalanceo(self, cuenta: Cuenta, abiertos: dict[str, bool]) -> bool:
+        """Toca revisar el plan de las reglas si han pasado REBALANCEO_DIAS desde la última. Se espera
+        a que estén abiertas todas las bolsas para poder vender y comprar a la vez (si tarda más de
+        3 días, por festivos, se revisa con lo que haya abierto)."""
+        u = cuenta.rebalanceo
+        if u and _dias_entre(u, self.mercado.dia) < self.cfg.rebalanceo_dias:
+            return False
+        if all(abiertos.values()):
+            return True
+        return bool(u) and _dias_entre(u, self.mercado.dia) >= self.cfg.rebalanceo_dias + 3
+
+    def _opiniones_vigentes(self) -> dict[str, dict]:
+        return {s: o for s, o in self.opiniones.items()
+                if s in self.mercado.simbolos and _dias_entre(o["fecha"], self.mercado.dia) <= OPINION_DIAS}
+
+    def _decidir_reglas(self, estrategia: EstrategiaReglas, cuenta: Cuenta, ctx: dict,
+                        abiertos: dict[str, bool]) -> tuple[list[Orden], str]:
+        ctx["rebalanceo"] = self._toca_rebalanceo(cuenta, abiertos)
+        propuestas, razonamiento = estrategia.decidir(ctx, cuenta.cartera, self.cfg)
+        if ctx["rebalanceo"]:
+            cuenta.rebalanceo = self.mercado.dia
+        return propuestas, razonamiento
+
+    def _consultar_claude_hibrido(self, ctx: dict, motivos: list[str]) -> None:
+        """Modo híbrido: Claude da su opinión sobre cada valor; no da órdenes."""
+        claude = self._decisor(True)
+        fecha = self.mercado.fecha
+        if claude is None:
+            self.storage.guardar_decision(fecha, "claude", f"Claude no disponible: siguen solo las reglas. "
+                                                           f"{self.error_claude or ''}".strip(), [], [])
+            return
+        c = dict(ctx)
+        c["memoria"] = self.memoria()
+        c["motivo_consulta"] = motivos
+        noticias = self.titulares()
+        if noticias:
+            c["noticias"] = noticias
+        vigentes = self._opiniones_vigentes()
+        c["opiniones"] = {s: {k: o.get(k) for k in ("postura", "interes", "motivo", "fecha")} for s, o in vigentes.items()}
+        c["plan_reglas"] = {
+            "posiciones_objetivo": self.cfg.n_posiciones,
+            "dias_entre_revisiones": self.cfg.rebalanceo_dias,
+            "ultima_revision": self.principal.rebalanceo,
+            "ranking": EstrategiaReglas.ranking(ctx["indicadores"], vigentes),
+        }
+        try:
+            _, razonamiento = claude.decidir(c, self.cartera, self.cfg)
+            v = getattr(claude, "valoraciones", None)
+            valoraciones = list(v) if isinstance(v, list) else []
+            self.error_claude = None
+        except Exception as e:  # noqa: BLE001 - sin Claude, las reglas siguen solas
+            log.warning("Fallo de Claude: %s", e)
+            self.error_claude = f"{e.__class__.__name__}: {e}"[:300]
+            self.storage.guardar_decision(fecha, "claude", f"Claude no disponible ({e.__class__.__name__}): "
+                                                           "este turno deciden solo las reglas.", [], [])
+            return
+        for o in valoraciones:
+            self.opiniones[o["simbolo"]] = {**o, "fecha": self.mercado.dia}
+        self.storage.guardar_decision(fecha, "claude", f"Motivo: {'; '.join(motivos)}. {razonamiento}", [], [],
+                                      valoraciones=valoraciones)
+
     def _ciclo_sombra(self, ind: dict, precios: dict[str, float], abiertos: dict[str, bool]) -> None:
         """La cartera paralela decide siempre con reglas, con los mismos precios y límites."""
         ctx = self.contexto(abiertos, self.sombra, ind)
         try:
-            propuestas, razonamiento = self.reglas_sombra.decidir(ctx, self.sombra.cartera, self.cfg)
+            propuestas, razonamiento = self._decidir_reglas(self.reglas_sombra, self.sombra, ctx, abiertos)
         except Exception:  # noqa: BLE001 - la comparación nunca debe parar al agente
             log.exception("Fallo en la cartera paralela")
             return
         ejecutadas, rechazos, ops = self._operar(self.sombra, propuestas, "reglas", ctx, precios, abiertos)
-        if ejecutadas or rechazos or self.ciclos % 10 == 0:
+        if ejecutadas or rechazos or ctx["rebalanceo"]:
             self.storage.guardar_decision(self.mercado.fecha, "reglas", razonamiento, ejecutadas, rechazos,
                                           cuenta="reglas", valoraciones=self.reglas_sombra.valoraciones)
         s = self.stats_sombra
@@ -514,9 +584,19 @@ class Motor:
             turno_claude = bool(motivos) and not self.limite_consultas
             if turno_claude:
                 self._registrar_consulta(abiertos, ind, precios)
-            decisor = self._decisor(turno_claude)
+            decisor = None if self.cfg.hibrido else self._decisor(turno_claude)
             propuestas, razonamiento, valoraciones = [], "", []
-            if decisor is not None:
+            if self.cfg.hibrido:
+                if turno_claude:
+                    self._consultar_claude_hibrido(ctx, motivos)
+                ctx["opiniones"] = self._opiniones_vigentes()
+                try:
+                    propuestas, razonamiento = self._decidir_reglas(self.reglas, self.principal, ctx, abiertos)
+                    valoraciones = list(self.reglas.valoraciones)
+                except Exception as e:  # noqa: BLE001
+                    log.exception("Fallo de las reglas")
+                    razonamiento = f"Fallo de las reglas ({e.__class__.__name__}): este turno no se opera."
+            elif decisor is not None:
                 if decisor is self.claude:
                     ctx["memoria"] = self.memoria()
                     ctx["motivo_consulta"] = motivos
@@ -524,7 +604,10 @@ class Motor:
                     if noticias:
                         ctx["noticias"] = noticias
                 try:
-                    propuestas, razonamiento = decisor.decidir(ctx, self.cartera, self.cfg)
+                    if decisor is self.reglas:
+                        propuestas, razonamiento = self._decidir_reglas(self.reglas, self.principal, ctx, abiertos)
+                    else:
+                        propuestas, razonamiento = decisor.decidir(ctx, self.cartera, self.cfg)
                     v = getattr(decisor, "valoraciones", None)
                     valoraciones = list(v) if isinstance(v, list) else []
                     if decisor is self.claude:
@@ -537,14 +620,23 @@ class Motor:
                     razonamiento = f"Claude no disponible ({e.__class__.__name__}): este turno no se opera."
             elif turno_claude:
                 razonamiento = f"Claude no disponible: este turno no se opera. {self.error_claude or ''}".strip()
-            nombre_decisor = decisor.nombre if decisor is not None else ("claude" if turno_claude else "riesgo")
-            if turno_claude:
-                razonamiento = f"Motivo: {'; '.join(motivos)}. {razonamiento}"
+            if self.cfg.hibrido:
+                nombre_decisor = "hibrido"
+            else:
+                nombre_decisor = decisor.nombre if decisor is not None else ("claude" if turno_claude else "riesgo")
+                if turno_claude:
+                    razonamiento = f"Motivo: {'; '.join(motivos)}. {razonamiento}"
 
             ejecutadas, rechazos, ops = self._operar(self.principal, propuestas, nombre_decisor, ctx, precios, abiertos)
             for op in ops:
                 self.storage.guardar_operacion(op, cuenta="agente")
-            if ejecutadas or rechazos or turno_claude or (decisor is self.reglas and self.ciclos % 10 == 0):
+            if self.cfg.hibrido:
+                guardar = bool(ejecutadas or rechazos or ctx.get("rebalanceo"))
+            elif decisor is self.reglas:
+                guardar = bool(ejecutadas or rechazos or ctx.get("rebalanceo"))
+            else:
+                guardar = bool(ejecutadas or rechazos or turno_claude)
+            if guardar:
                 self.storage.guardar_decision(fecha, nombre_decisor,
                                               razonamiento or "Sin turno del decisor: solo límites de riesgo.",
                                               ejecutadas, rechazos, valoraciones=valoraciones)
@@ -676,7 +768,8 @@ class Motor:
                 "config": {
                     "modo_mercado": self.cfg.modo_mercado, "fuente_precios": self.cfg.fuente_precios,
                     "broker": self.broker.nombre,
-                    "decisor": "claude" if self.cfg.usa_claude else "reglas",
+                    "decisor": self.cfg.decisor, "n_posiciones": self.cfg.n_posiciones,
+                    "rebalanceo_dias": self.cfg.rebalanceo_dias, "ultima_revision": c.rebalanceo,
                     "max_ops_dia": self.cfg.max_ops_dia,
                     "claude_modo": self.cfg.claude_modo, "consultas_hoy": self._consultas_hoy(),
                     "claude_max_dia": self.cfg.claude_max_dia, "min_dias_posicion": self.cfg.min_dias_posicion,

@@ -925,3 +925,97 @@ class TestSimulacion(unittest.TestCase):
         self.assertEqual(a["posiciones"][c.alias["SAN.MC"]]["coste_medio"], 100.0)
         self.assertEqual(a["indicadores"][alias]["rsi14"], 50)
         self.assertEqual(c._real(f"compro {alias}"), "compro AAPL")
+
+
+def _ind(precio, mom60, sma50=None):
+    return {"precio": precio, "cierre": precio, "sma50": sma50 if sma50 is not None else precio * 0.95,
+            "momentum60": mom60, "momentum20": 0.0, "rsi14": 50, "tendencia": "alcista", "sma20": precio}
+
+
+class TestRotacion(unittest.TestCase):
+    """Reglas: los N valores más fuertes sobre su media de 50, revisados cada pocos días."""
+
+    def setUp(self):
+        self.cfg = cfg_test()
+        self.cfg.n_posiciones = 2
+        self.ind = {"A": _ind(10, 0.30), "B": _ind(10, 0.20), "C": _ind(10, 0.12),
+                    "D": _ind(10, 0.50, sma50=11)}   # el más fuerte, pero bajo su media de 50
+
+    def ctx(self, cartera, **extra):
+        return {"indicadores": self.ind, "valor_total": cartera.valor_total({s: 10 for s in self.ind}), **extra}
+
+    def test_revision_compra_los_mas_fuertes(self):
+        c = Cartera(1000)
+        ordenes, _ = EstrategiaReglas().decidir(self.ctx(c, rebalanceo=True), c, self.cfg)
+        self.assertEqual(sorted(o.simbolo for o in ordenes if o.accion == "compra"), ["A", "B"])
+        self.assertTrue(all(o.importe <= 1000 * self.cfg.max_peso_posicion for o in ordenes))
+
+    def test_entre_revisiones_no_opera(self):
+        c = Cartera(1000)
+        ordenes, _ = EstrategiaReglas().decidir(self.ctx(c, rebalanceo=False), c, self.cfg)
+        self.assertEqual(ordenes, [])
+
+    def test_revision_vende_lo_que_sale_del_plan(self):
+        c = Cartera(1000)
+        c.comprar("d", "C", 200, 10, "", "t")
+        ordenes, _ = EstrategiaReglas().decidir(self.ctx(c, rebalanceo=True), c, self.cfg)
+        self.assertIn(("C", "venta"), [(o.simbolo, o.accion) for o in ordenes])
+
+    def test_opiniones_de_claude(self):
+        c = Cartera(1000)
+        c.comprar("d", "A", 200, 10, "", "t")
+        op = {"A": {"postura": "evitar", "interes": 1, "motivo": "resultados malos"},
+              "C": {"postura": "comprar", "interes": 5, "motivo": "buena noticia"}}
+        # Veto: A se vende aunque no toque revisión; C entra en el hueco por la recomendación fuerte
+        ordenes, _ = EstrategiaReglas().decidir(self.ctx(c, rebalanceo=False, opiniones=op), c, self.cfg)
+        self.assertEqual({(o.simbolo, o.accion) for o in ordenes}, {("A", "venta"), ("C", "compra")})
+        # En el ranking, el interés de Claude cuenta: C (0,12 + 0,10) supera a B (0,20)
+        rank = [f["simbolo"] for f in EstrategiaReglas.ranking(self.ind, op) if f["apto"]]
+        self.assertEqual(rank[0], "C")
+        self.assertNotIn("A", rank)
+        self.assertNotIn("D", rank)
+
+
+class TestHibrido(unittest.TestCase):
+    """Claude opina y las reglas ejecutan; si Claude falla, las reglas siguen."""
+
+    def setUp(self):
+        self.cfg = cfg_test()
+        self.cfg.modo_decision = "hibrido"
+        self.cfg.db_path = os.path.join(tempfile.mkdtemp(), "t.db")
+
+    def test_opiniones_se_aplican(self):
+        m = Motor(self.cfg)
+        s0 = m.mercado.simbolos[0]
+        claude = mock.Mock(nombre="claude")
+        claude.decidir.return_value = ([], "veo riesgo")
+        claude.valoraciones = [{"simbolo": s0, "postura": "evitar", "interes": 1, "motivo": "riesgo"}]
+        m.claude = claude
+        for _ in range(30):
+            m.ciclo()
+        self.assertTrue(claude.decidir.called)
+        ctx = claude.decidir.call_args[0][0]
+        self.assertIn("plan_reglas", ctx)
+        self.assertNotIn(s0, m.cartera.posiciones)
+        self.assertTrue(m.cartera.posiciones, "las reglas deben haber invertido")
+        compras = [o for o in m.storage.operaciones(500) if o["accion"] == "compra"]
+        self.assertTrue(compras and all(o["decisor"] == "hibrido" for o in compras))
+        self.assertNotIn(s0, {o["simbolo"] for o in compras})
+        self.assertEqual(m.resumen()["config"]["decisor"], "hibrido")
+
+    def test_sin_claude_siguen_las_reglas(self):
+        m = Motor(self.cfg)
+        roto = mock.Mock(nombre="claude")
+        roto.decidir.side_effect = RuntimeError("API caída")
+        m.claude = roto
+        for _ in range(5):
+            m.ciclo()
+        self.assertTrue(m.cartera.posiciones)
+        self.assertIn("API caída", m.error_claude)
+
+    def test_prompt_y_esquema_hibridos(self):
+        from agente.claude_agente import ESQUEMA_OPINION, sistema
+        texto = sistema(self.cfg)
+        self.assertIn("no das órdenes", texto.lower())
+        self.assertNotIn("{", texto)
+        self.assertNotIn("ordenes", ESQUEMA_OPINION["properties"])

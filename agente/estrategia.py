@@ -77,61 +77,143 @@ def validar(ordenes: list[Orden], cartera: Cartera, precios: dict[str, float], c
     return validas, rechazos
 
 
+VETO = ("vender", "evitar")   # posturas de Claude que sacan un valor del plan
+AJUSTE_INTERES = 0.05        # cada punto de interés de Claude (sobre 3) suma 5 puntos de momentum
+OPINION_FUERTE = 4           # interés mínimo para que Claude meta un valor entre revisiones
+
+
 class EstrategiaReglas:
-    """Tendencia + momentum + RSI. Compra fuerza, vende debilidad."""
+    """Rotación por momentum: en cada revisión (cada REBALANCEO_DIAS) se queda con los N valores
+    con más fuerza (momentum de 60 sesiones) que están por encima de su media de 50, a partes iguales.
+
+    Con `contexto["opiniones"]` (las valoraciones de Claude) funciona como híbrido:
+    - un valor que Claude quiere vender o evitar sale del plan (y se vende ya si está en cartera);
+    - el interés de Claude (1-5) sube o baja cada valor en el ranking;
+    - entre revisiones, si hay hueco, compra un valor que Claude recomienda con fuerza.
+    Fuera de eso, entre revisiones no se opera: menos comisiones y no se persigue el ruido."""
 
     nombre = "reglas"
 
     def __init__(self):
         self.valoraciones: list[dict] = []   # opinión sobre cada valor en la última decisión
 
+    @staticmethod
+    def ranking(indicadores: dict, opiniones: dict | None = None) -> list[dict]:
+        """Todos los valores ordenados de más a menos atractivos según las reglas (y Claude)."""
+        opiniones = opiniones or {}
+        filas = []
+        for s, ind in indicadores.items():
+            mom = ind.get("momentum60")
+            op = opiniones.get(s)
+            filtro = ind.get("sma50") is not None and mom is not None and ind["cierre"] > ind["sma50"]
+            veto = bool(op and op.get("postura") in VETO)
+            nota = (mom or 0) + (AJUSTE_INTERES * (op.get("interes", 3) - 3) if op else 0)
+            filas.append({"simbolo": s, "momentum60": None if mom is None else round(mom, 4),
+                          "sobre_sma50": filtro, "veto_claude": veto, "puntuacion": round(nota, 4),
+                          "apto": filtro and not veto})
+        filas.sort(key=lambda f: (f["apto"], f["puntuacion"]), reverse=True)
+        return filas
+
     def decidir(self, contexto: dict, cartera: Cartera, cfg: Config) -> tuple[list[Orden], str]:
+        ind = contexto["indicadores"]
+        opiniones = contexto.get("opiniones") or {}
+        rebalanceo = contexto.get("rebalanceo", True)
         total = contexto["valor_total"]
-        candidatos, ordenes, notas = [], [], []
+        precios = {s: i["precio"] for s, i in ind.items()}
+        n = cfg.n_posiciones
+        peso = min(cfg.max_peso_posicion, (1 - cfg.min_efectivo - 0.01) / n)
+        rank = self.ranking(ind, opiniones)
+        por_simbolo = {f["simbolo"]: f for f in rank}
+        plan = [f["simbolo"] for f in rank if f["apto"]][:n]
+        puesto = {f["simbolo"]: i + 1 for i, f in enumerate(rank)}
+        ordenes: list[Orden] = []
         valoraciones: dict[str, dict] = {}
+        held = set(cartera.posiciones) & set(ind)
+
+        def ia(s):
+            op = opiniones.get(s)
+            return f" Claude: {op['motivo']}" if op and op.get("motivo") else ""
 
         def valora(s, postura, interes, motivo):
-            valoraciones[s] = {"simbolo": s, "postura": postura, "interes": interes, "motivo": motivo}
+            valoraciones[s] = {"simbolo": s, "postura": postura, "interes": interes,
+                               "motivo": (motivo + ia(s))[:300]}
 
-        for s, ind in contexto["indicadores"].items():
-            if ind["sma50"] is None:
-                valora(s, "vigilar", 1, "Aún no hay histórico suficiente para las medias de 50 días.")
-                continue
-            en_cartera = s in cartera.posiciones
-            alcista = ind["tendencia"] == "alcista"
-            mom, rsi = ind["momentum20"] or 0, ind["rsi14"] or 50
-            cierre, sma20 = ind["cierre"], ind["sma20"]  # señales con el cierre: no cambian durante el día
-            if en_cartera and not alcista and (mom < -0.04 or cierre < ind["sma50"] * 0.97):
-                motivo = f"Tendencia bajista (SMA20<SMA50) y momentum {mom:+.1%}"
-                ordenes.append(Orden(s, "venta", fraccion=1.0, motivo=motivo))
-                valora(s, "vender", 1, motivo + ": se sale del valor.")
-            elif en_cartera and rsi > 78 and not cartera.posiciones[s].parcial:
-                motivo = f"Sobrecompra (RSI {rsi:.0f}), recoge parte"
-                ordenes.append(Orden(s, "venta", fraccion=0.3, motivo=motivo))
-                valora(s, "vender", 2, motivo + " y mantiene el resto.")
-            elif en_cartera:
-                valora(s, "mantener", 4 if alcista else 3,
-                       f"Sin señal de venta: tendencia {ind['tendencia']}, momentum {mom:+.1%}, RSI {rsi:.0f}.")
-            elif s in contexto.get("en_enfriamiento", []):
-                valora(s, "evitar", 1, "Vendido hace poco: espera unos días antes de recomprar.")
-            elif alcista and mom > 0.04 and cierre > sma20 and 45 < rsi < 70:
-                candidatos.append((mom, s, rsi))
-                valora(s, "vigilar", 4, f"Cumple las condiciones de compra (momentum {mom:+.1%}, RSI {rsi:.0f}), "
-                                        "pero hay otros candidatos con más fuerza o no queda hueco.")
-            elif alcista and rsi >= 70:
-                valora(s, "vigilar", 3, f"Tendencia alcista pero sobrecomprado (RSI {rsi:.0f}): mejor esperar un respiro.")
-            elif alcista:
-                valora(s, "vigilar", 3, f"Tendencia alcista, pero aún sin fuerza suficiente (momentum {mom:+.1%}).")
-            else:
-                valora(s, "evitar", 1 if mom < 0 else 2, f"Tendencia bajista (SMA20<SMA50), momentum {mom:+.1%}.")
-        candidatos.sort(reverse=True)
-        for mom, s, rsi in candidatos[:2]:
-            motivo = f"Tendencia alcista, momentum {mom:+.1%}, RSI {rsi:.0f}"
-            ordenes.append(Orden(s, "compra", importe=round(total * 0.20, 2), motivo=motivo))
-            valora(s, "comprar", 5, motivo + ": cumple todas las condiciones de compra.")
-        self.valoraciones = list(valoraciones.values())
-        if not ordenes:
-            notas.append("Sin señales claras: mantener posiciones y efectivo.")
+        def desc(s):
+            f = por_simbolo[s]
+            m = "sin datos" if f["momentum60"] is None else f"{f['momentum60']:+.1%}"
+            return f"momentum a 60 sesiones {m}, puesto {puesto[s]} de {len(rank)}"
+
+        # 1) Vetos de Claude: se venden ya, haya revisión o no
+        for s in sorted(held):
+            op = opiniones.get(s)
+            if op and op.get("postura") in VETO:
+                ordenes.append(Orden(s, "venta", fraccion=1.0,
+                                     motivo=f"Claude recomienda salir ({op['postura']}): {op.get('motivo', '')}"[:300]))
+                valora(s, "vender", 1, "Se vende por la opinión de Claude.")
+        vendidos = {o.simbolo for o in ordenes}
+
+        if rebalanceo:
+            for s in sorted(held - vendidos):
+                v = cartera.posiciones[s].cantidad * precios[s]
+                if s not in plan:
+                    porque = ("ha caído bajo su media de 50 sesiones" if not por_simbolo[s]["sobre_sma50"]
+                              else "hay valores con más fuerza")
+                    ordenes.append(Orden(s, "venta", fraccion=1.0,
+                                         motivo=f"Revisión del plan: sale porque {porque} ({desc(s)})"))
+                    valora(s, "vender", 2, f"Sale del plan: {porque} ({desc(s)}).")
+                elif v / total - peso > cfg.banda_rebalanceo:
+                    fr = (v - peso * total) / v
+                    ordenes.append(Orden(s, "venta", fraccion=round(fr, 4),
+                                         motivo=f"Revisión del plan: pesa un {v / total:.0%}, se recorta al {peso:.0%}"))
+                    valora(s, "mantener", 4, f"Sigue en el plan ({desc(s)}); se recorta para no pesar demasiado.")
+                else:
+                    valora(s, "mantener", 4, f"Sigue en el plan ({desc(s)}).")
+            for s in plan:
+                ya = cartera.posiciones[s].cantidad * precios[s] if s in held else 0.0
+                falta = peso * total - ya
+                if s not in held and falta >= cfg.orden_minima:
+                    ordenes.append(Orden(s, "compra", importe=round(falta, 2),
+                                         motivo=f"Entra en el plan: de los más fuertes y sobre su media de 50 ({desc(s)})"))
+                    valora(s, "comprar", 5, f"Entra en el plan ({desc(s)}).")
+                elif s in held and falta / total > cfg.banda_rebalanceo:
+                    ordenes.append(Orden(s, "compra", importe=round(falta, 2),
+                                         motivo=f"Revisión del plan: se completa hasta el {peso:.0%} ({desc(s)})"))
         else:
-            notas.append(f"{len(ordenes)} señal(es) por reglas técnicas.")
-        return ordenes, " ".join(notas)
+            # Entre revisiones solo entra lo que Claude recomienda con fuerza, si hay hueco
+            libres = n - len(set(cartera.posiciones) - vendidos)
+            for f in rank:
+                s = f["simbolo"]
+                op = opiniones.get(s)
+                if (libres > 0 and s not in cartera.posiciones and f["apto"] and op
+                        and op.get("postura") == "comprar" and op.get("interes", 0) >= OPINION_FUERTE):
+                    ordenes.append(Orden(s, "compra", importe=round(peso * total, 2),
+                                         motivo=f"Claude lo recomienda y cumple las reglas ({desc(s)}): "
+                                                f"{op.get('motivo', '')}"[:300]))
+                    valora(s, "comprar", 5, f"Entra antes de la revisión por recomendación de Claude ({desc(s)}).")
+                    libres -= 1
+            for s in sorted(held - vendidos):
+                if s not in valoraciones:
+                    valora(s, "mantener", 4 if s in plan else 3,
+                           f"En cartera ({desc(s)}); se revisa en la próxima revisión del plan.")
+
+        for f in rank:
+            s = f["simbolo"]
+            if s in valoraciones:
+                continue
+            if f["veto_claude"]:
+                valora(s, "evitar", 1, "Claude lo desaconseja ahora.")
+            elif not f["sobre_sma50"]:
+                valora(s, "evitar", 2 if (f["momentum60"] or 0) > 0 else 1,
+                       f"Por debajo de su media de 50 sesiones ({desc(s)}).")
+            elif s in plan:
+                valora(s, "vigilar", 4, f"Entre los {n} más fuertes ({desc(s)}); entra en la próxima revisión si sigue así.")
+            else:
+                valora(s, "vigilar", 3, f"Tendencia sana, pero hay {n} valores con más fuerza ({desc(s)}).")
+        self.valoraciones = list(valoraciones.values())
+        nota = ("Revisión del plan" if rebalanceo else "Sin revisión hoy") + \
+            f". Plan: {', '.join(plan) or 'ninguno (todo en efectivo)'}."
+        if opiniones:
+            nota += f" Tiene en cuenta la opinión de Claude sobre {len(opiniones)} valor(es)."
+        if not ordenes:
+            nota += " Sin cambios en la cartera."
+        return ordenes, nota

@@ -1,7 +1,8 @@
 """Simulación histórica (backtest) de los últimos N años: Claude frente a las reglas.
 
-    python -m agente.simulacion --anos 2            # Claude (cuenta principal) y reglas (paralela)
-    python -m agente.simulacion --anos 2 --reglas   # solo reglas, sin gastar API
+    python -m agente.simulacion --anos 2                # híbrido Claude + reglas frente a solo reglas
+    python -m agente.simulacion --anos 2 --solo-claude  # Claude decide solo (sin reglas)
+    python -m agente.simulacion --anos 2 --reglas       # solo reglas, sin gastar API
 
 Se recorre el histórico real de Yahoo sesión a sesión. Cada día, cada decisor solo ve los cierres
 hasta ese día (nada del futuro). Para que Claude no pueda usar lo que sabe de cómo fue el mercado,
@@ -127,14 +128,17 @@ class AgenteCiego:
         return ordenes, self._real(razonamiento)
 
 
-def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones") -> dict:
+def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones", modo: str = "hibrido",
+            capital: float | None = None) -> dict:
     os.makedirs(salida, exist_ok=True)
-    etiqueta = f"{date.today().isoformat()}_{anos}a{'_claude' if con_claude else '_reglas'}"
+    etiqueta = f"{date.today().isoformat()}_{anos}a_{modo if con_claude else 'reglas'}"
     cfg = Config.desde_entorno()
     cfg.modo_mercado = "replay"
     cfg.fuente_precios = "yahoo"
     cfg.noticias = False
-    cfg.modo_decision = "claude" if con_claude else "reglas"
+    cfg.modo_decision = modo if con_claude else "reglas"
+    if capital:
+        cfg.capital_inicial = capital
     cfg.claude_modo = "eventos"            # en replay: una consulta por sesión ("nueva sesión")
     cfg.db_path = os.path.join(salida, f"{etiqueta}.db")
     if os.path.exists(cfg.db_path):
@@ -162,14 +166,14 @@ def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones"
     st = motor.storage
     res = {
         "desde": inicio, "hasta": mk.fecha, "sesiones": n, "capital": motor.capital, "moneda": cfg.moneda,
-        "decisor_principal": "claude" if con_claude else "reglas", "modelo": cfg.modelo if con_claude else None,
+        "decisor_principal": cfg.decisor, "modelo": cfg.modelo if con_claude else None,
         "alias": ciego.alias if ciego else None, "uso_claude": ciego.uso if ciego else None,
         "comparacion": motor.comparacion(),
         "final": {k: motor.resumen(k)["posiciones"] for k in ("agente", "reglas")},
         "valores_finales": {k: v for k, v in motor.resumen()["carteras"].items()},
         "historial": st.historial(),
         "operaciones": {k: list(reversed(st.operaciones(100000, cuenta=k))) for k in ("agente", "reglas")},
-        "decisiones": list(reversed(st.decisiones(100000, cuenta="agente"))) if con_claude else [],
+        "decisiones": list(reversed(st.decisiones(100000, cuenta="agente"))),
     }
     ruta = os.path.join(salida, f"{etiqueta}.json")
     with open(ruta, "w", encoding="utf-8") as f:
@@ -181,10 +185,12 @@ def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones"
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--anos", type=int, default=2)
+    ap.add_argument("--capital", type=float, help="capital inicial (por defecto, el de .env)")
     ap.add_argument("--reglas", action="store_true", help="solo reglas (sin Claude)")
+    ap.add_argument("--solo-claude", action="store_true", help="Claude decide solo, sin reglas")
     a = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    r = simular(a.anos, con_claude=not a.reglas)
+    r = simular(a.anos, con_claude=not a.reglas, modo="claude" if a.solo_claude else "hibrido", capital=a.capital)
     c = r["comparacion"]
     for k in ("agente", "reglas", "spy"):
         print(k, {x: c[k].get(x) for x in ("rentabilidad", "max_drawdown", "operaciones", "comisiones")})

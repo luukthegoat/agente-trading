@@ -24,7 +24,7 @@ class Config:
     simbolos: list[str] = field(default_factory=lambda: ["AAPL", "MSFT", "NVDA", "AMZN", "SPY", "SAN.MC", "ITX.MC", "IBE.MC"])
     fuente_precios: str = "auto"      # auto | yahoo | sintetico
     modo_mercado: str = "real"        # real | replay
-    modo_decision: str = "auto"       # auto | claude | reglas
+    modo_decision: str = "auto"       # auto (híbrido si hay clave; si no, reglas) | hibrido | claude | reglas
     moneda: str = "USD"               # moneda de la cartera y de todos los precios: USD | EUR
     modelo: str = "claude-haiku-5-5"
     claude_cada: int = 5              # solo en modo "ciclos"
@@ -41,13 +41,17 @@ class Config:
     db_path: str = "trading.db"
     # Límites de riesgo (no configurables por el agente)
     max_peso_posicion: float = 0.25   # máx. 25 % de la cartera en un valor
-    min_efectivo: float = 0.10        # mantener al menos 10 % en efectivo
+    min_efectivo: float = 0.05        # mantener al menos 5 % en efectivo
     stop_loss: float = 0.08           # vender si cae 8 % bajo el coste medio
     take_profit: float = 0.20         # vender la mitad si sube 20 %
     orden_minima: float = 25.0        # no operar por menos de 25 (en la moneda de la cartera)
     perdida_max: float = 0.25         # freno: con -25 % sobre el capital inicial solo se permite vender
-    max_ops_dia: int = 4              # máx. operaciones al día del decisor (stop-loss y take-profit aparte)
+    max_ops_dia: int = 8              # máx. operaciones al día del decisor (stop-loss y take-profit aparte)
     min_dias_posicion: int = 3        # días mínimos en cartera antes de que el decisor pueda vender
+    # Reglas: rotación por momentum
+    n_posiciones: int = 4             # valores en cartera a la vez
+    rebalanceo_dias: int = 14         # días naturales entre revisiones del plan
+    banda_rebalanceo: float = 0.05    # no se reajusta un peso que se desvía menos de esto
 
     @property
     def simbolo_moneda(self) -> str:
@@ -57,9 +61,18 @@ class Config:
     def usa_claude(self) -> bool:
         if self.modo_decision == "reglas":
             return False
-        if self.modo_decision == "claude":
+        if self.modo_decision in ("claude", "hibrido"):
             return True
         return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+    @property
+    def hibrido(self) -> bool:
+        """Claude opina y las reglas ejecutan (el modo por defecto cuando hay Claude)."""
+        return self.usa_claude and self.modo_decision != "claude"
+
+    @property
+    def decisor(self) -> str:
+        return "hibrido" if self.hibrido else ("claude" if self.usa_claude else "reglas")
 
     @classmethod
     def desde_entorno(cls) -> "Config":
@@ -92,5 +105,8 @@ class Config:
         c.perdida_max = float(e("PERDIDA_MAX_PCT", c.perdida_max * 100)) / 100
         c.max_ops_dia = max(1, int(e("MAX_OPERACIONES_DIA") or c.max_ops_dia))
         c.min_dias_posicion = max(0, int(e("MIN_DIAS_POSICION") or c.min_dias_posicion))
+        c.n_posiciones = max(1, int(e("N_POSICIONES") or c.n_posiciones))
+        c.rebalanceo_dias = max(1, int(e("REBALANCEO_DIAS") or c.rebalanceo_dias))
+        c.min_efectivo = float(e("MIN_EFECTIVO_PCT") or c.min_efectivo * 100) / 100
         c.db_path = e("DB_PATH", c.db_path)
         return c

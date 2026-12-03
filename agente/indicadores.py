@@ -59,6 +59,7 @@ def resumen(v: list[float], vivo: float | None = None) -> dict:
         "tendencia": None if s20 is None or s50 is None else ("alcista" if s20 > s50 else "bajista"),
         "rsi14": r(rsi(v), 1),
         "momentum20": r(momentum(v, 20)),
+        "momentum60": r(momentum(v, 60)),
         "var_1d": r(var_1d),
         "volatilidad_anual": r(volatilidad(v)),
     }
