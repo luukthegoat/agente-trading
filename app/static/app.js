@@ -9,8 +9,7 @@ const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 let grafico, reparto, auto = false, modo = null;
-let cuenta = "agente";
-try { if (localStorage.getItem("cuenta") === "reglas") cuenta = "reglas"; } catch { /* sin almacenamiento */ }
+const cuenta = "agente";   // el panel solo muestra la cartera del agente
 
 const VELOCIDADES = {
   real: [["60", "Cada minuto"], ["300", "Cada 5 min"], ["900", "Cada 15 min"]],
@@ -136,32 +135,11 @@ function pintarCuentaAtras() {
 }
 setInterval(pintarCuentaAtras, 1000);
 
-function pintarPestanas(e) {
-  for (const [n, c] of Object.entries(e.carteras || {})) {
-    $(`#p-${n}-valor`).textContent = dinero(c.valor);
-    $(`#p-${n}-rent`).innerHTML = `<span class="${signo(c.rentabilidad)}">${pct(c.rentabilidad)}</span> · ${c.posiciones} posiciones`;
-  }
-  $("#p-agente-dec").textContent = { hibrido: "(Claude + reglas)", claude: "(Claude)" }[e.config.decisor] || "(reglas: Claude no conectado)";
-  document.querySelectorAll(".pestana").forEach((b) => {
-    b.classList.toggle("activa", b.dataset.cuenta === cuenta);
-    b.setAttribute("aria-pressed", String(b.dataset.cuenta === cuenta));
-  });
-  $("#nota-cuenta").hidden = cuenta !== "reglas";
-  $("#h-razonamiento").textContent = cuenta === "reglas" ? "Qué han hecho las reglas y por qué" : "Qué ha hecho el agente y por qué";
-}
-
-document.querySelectorAll(".pestana").forEach((b) => (b.onclick = () => {
-  cuenta = b.dataset.cuenta;
-  try { localStorage.setItem("cuenta", cuenta); } catch { /* sin almacenamiento */ }
-  refrescar();
-}));
-
 function pintarComparacion(e) {
   const c = e.comparacion;
   if (!c) return;
   const filas = [
     [c.claude_activo ? `🧠 Agente (${NOMBRE_DECISOR[e.config.decisor] || "Claude"})` : "📐 Agente (reglas)", c.agente],
-    ["📐 Solo reglas", c.reglas],
     ["📈 Comprar y mantener SPY", c.spy],
   ];
   const sharpe = (v) => v == null ? "–" : v.toFixed(2).replace(".", ",");
@@ -170,11 +148,7 @@ function pintarComparacion(e) {
     <td>${m.volatilidad == null ? "–" : pct(m.volatilidad).replace("+", "")}</td><td>${sharpe(m.sharpe)}</td>
     <td>${m.operaciones ?? "–"}</td><td>${m.comisiones == null ? "–" : dinero(m.comisiones)}</td></tr>`).join("");
   const dias = c.agente.dias;
-  $("#comp-nota").textContent = (c.claude_activo
-      ? (e.config.decisor === "hibrido"
-        ? "Mismas reglas, mismos precios; la única diferencia es la opinión de Claude."
-        : "Misma cartera de partida y mismos precios; la única diferencia es quién decide.")
-      : "Sin Claude conectado, las dos carteras siguen las mismas reglas y deberían coincidir.")
+  $("#comp-nota").textContent = "El SPY es el mismo capital invertido de una vez en el S&P 500 y sin tocarlo."
     + ` Desde ${c.desde ?? "–"} (${dias} día${dias === 1 ? "" : "s"}).`
     + (dias < 5 ? " Sharpe y volatilidad aparecen con 5 días de datos; para sacar conclusiones hacen falta semanas." : "");
 }
@@ -202,7 +176,7 @@ function pintarPosiciones(e) {
 
 function pintarNoticias(e) {
   const panel = $("#panel-noticias");
-  panel.hidden = e.cuenta === "reglas" || !conClaude(e) || e.config.modo_mercado !== "real";
+  panel.hidden = !conClaude(e) || e.config.modo_mercado !== "real";
   if (panel.hidden) return;
   const valores = Object.entries(e.noticias || {});
   $("#nota-noticias").textContent = valores.length
@@ -229,8 +203,7 @@ async function pintarGrafico() {
   const h = await api("/api/historial");
   const etiquetas = h.map((x) => x.fecha);
   const series = [
-    { label: "Agente", data: h.map((x) => x.valor), borderColor: css("--acento"), backgroundColor: "transparent", borderWidth: cuenta === "agente" ? 2.5 : 1.25, pointRadius: 0, tension: 0.15 },
-    { label: "Solo reglas (paralela)", data: h.map((x) => x.valor_reglas), borderColor: "#d08a1e", borderWidth: cuenta === "reglas" ? 2.5 : 1.25, pointRadius: 0, tension: 0.15, spanGaps: true },
+    { label: "Agente", data: h.map((x) => x.valor), borderColor: css("--acento"), backgroundColor: "transparent", borderWidth: 2.5, pointRadius: 0, tension: 0.15 },
     { label: "Comprar y mantener SPY", data: h.map((x) => x.referencia), borderColor: "#9aa4b2", borderDash: [5, 4], borderWidth: 1.5, pointRadius: 0 },
     { label: "Capital inicial", data: h.map(() => h[0]?.valor), borderColor: css("--borde"), borderWidth: 1, pointRadius: 0 },
   ];
@@ -289,8 +262,6 @@ async function pintarDecisiones() {
     <li><div class="meta">${esc(x.fecha)} · ${{ claude: "🧠 Opinión de Claude", hibrido: "📐 Reglas con la opinión de Claude", riesgo: "🛡 Límites de riesgo" }[x.decisor] || "📐 Reglas"}</div>
     ${accionesDecision(x)}
     <div class="vision"><span class="meta">Visión general:</span> ${esc(x.razonamiento)}</div></li>`).join("")
-    : cuenta === "reglas"
-    ? `<li class="meta">La cartera de solo reglas aún no ha tomado decisiones. Decidirá en cuanto abra alguna bolsa.</li>`
     : `<li class="meta">El agente aún no ha tomado decisiones. Operará en cuanto abra alguna bolsa (Madrid 9:00–17:30, Nueva York 15:30–22:00, hora española).</li>`;
 }
 
@@ -298,9 +269,9 @@ async function pintarOportunidades() {
   const d = await api(`/api/oportunidades?cuenta=${cuenta}`);
   const con = d.filter((x) => x.postura);
   $("#nota-oportunidades").textContent = con.length
-    ? `Última opinión ${cuenta === "reglas" ? "de las reglas" : "del agente"} sobre cada valor, de más a menos interesante. `
+    ? `Última opinión del agente sobre cada valor, de más a menos interesante. `
       + "«Comprar»: entra ahora o en cuanto abra su bolsa; «Vigilar»: interesante, pero aún no es el momento."
-    : `Aún no hay opiniones: aparecen la próxima vez que ${cuenta === "reglas" ? "decidan las reglas" : "decida el agente"}.`;
+    : `Aún no hay opiniones: aparecen la próxima vez que decida el agente.`;
   $("#t-oport tbody").innerHTML = d.map((x) => {
     const p = POSTURAS[x.postura];
     return `<tr><td><strong>${esc(x.simbolo)}</strong>${x.en_cartera ? ' <span class="chip">en cartera</span>' : ""}
@@ -325,7 +296,6 @@ async function refrescar() {
   try {
     const e = await api(`/api/estado?cuenta=${cuenta}`);
     moneda = e.moneda || "USD";
-    pintarPestanas(e);
     atras = { e, recibido: Date.now() };
     pintarCuentaAtras();
     pintarKPIs(e); pintarComparacion(e); pintarPosiciones(e); pintarMercado(e); pintarNoticias(e);

@@ -69,11 +69,10 @@ Con el piloto automático, cada 5 minutos el agente:
    últimas 10 operaciones, para que siga un plan en vez de empezar de cero en cada turno.
 7. **Ejecuta** a través del broker simulado: precio real + deslizamiento de 0,05 % en contra +
    comisión (0,1 %, mínimo 1 $). Todo queda en SQLite (`trading.db`).
-8. **Compara**: en paralelo lleva una segunda cartera que parte del mismo punto y con los mismos
-   precios y límites, pero que **solo sigue las reglas**. El panel muestra para el agente, esa cartera
-   y el SPY la rentabilidad, la caída máxima, la volatilidad, el Sharpe, las operaciones y las
-   comisiones. Es la forma de saber si Claude compensa lo que cuesta. Para medirlo desde cero,
-   pulsa **Reiniciar** al conectar Claude.
+8. **Compara** con el SPY: el panel muestra para el agente y para «comprar y mantener» el SPY la
+   rentabilidad, la caída máxima, la volatilidad, el Sharpe, las operaciones y las comisiones.
+   Por dentro sigue llevando una cartera paralela de solo reglas (no sale en el panel; se puede
+   consultar con `/api/estado?cuenta=reglas` y la usa la simulación para medir lo que aporta Claude).
 
 | `MODO_MERCADO` | Qué hace |
 |---|---|
@@ -139,9 +138,7 @@ sesión, unas 500 en dos años. Los resultados (JSON y base de datos) quedan en 
 
 - Valor de la cartera, rentabilidad, efectivo y máxima caída.
 - Comparación con «comprar y mantener» el S&P 500 (SPY) con el mismo capital.
-- **¿Aporta algo Claude?**: el agente frente a la cartera paralela de solo reglas y al SPY.
-- **Dos pestañas, una por cartera**: «🧠 Agente» y «📐 Solo reglas». Cada una muestra su valor,
-  posiciones, razonamientos y operaciones; las dos deciden por su cuenta con los mismos precios.
+- **Agente frente al SPY**: rentabilidad, caída máxima, volatilidad, Sharpe, operaciones y comisiones.
 - **Cuenta atrás**: cuánto falta para la próxima comprobación del mercado, para la próxima
   revisión de Claude (antes si hay novedades) y, con las bolsas cerradas, para la próxima apertura.
   Las operaciones no tienen hora fija: solo se hacen si el decisor ve motivo.
