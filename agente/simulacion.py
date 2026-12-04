@@ -129,7 +129,7 @@ class AgenteCiego:
 
 
 def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones", modo: str = "hibrido",
-            capital: float | None = None) -> dict:
+            capital: float | None = None, continuar: bool = False) -> dict:
     os.makedirs(salida, exist_ok=True)
     etiqueta = f"{date.today().isoformat()}_{anos}a_{modo if con_claude else 'reglas'}"
     cfg = Config.desde_entorno()
@@ -141,8 +141,8 @@ def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones"
         cfg.capital_inicial = capital
     cfg.claude_modo = "eventos"            # en replay: una consulta por sesión ("nueva sesión")
     cfg.db_path = os.path.join(salida, f"{etiqueta}.db")
-    if os.path.exists(cfg.db_path):
-        os.remove(cfg.db_path)
+    if os.path.exists(cfg.db_path) and not continuar:
+        os.remove(cfg.db_path)   # con --continuar se sigue desde la última sesión guardada
     mk = MercadoHistorico(cfg.simbolos, anos, cfg.moneda)
     motor = Motor(cfg, mercado=mk)
     ciego = None
@@ -164,8 +164,9 @@ def simular(anos: int = 2, con_claude: bool = True, salida: str = "simulaciones"
             break
 
     st = motor.storage
+    hist = st.historial()
     res = {
-        "desde": inicio, "hasta": mk.fecha, "sesiones": n, "capital": motor.capital, "moneda": cfg.moneda,
+        "desde": hist[0]["fecha"] if hist else inicio, "hasta": mk.fecha, "sesiones": n, "capital": motor.capital, "moneda": cfg.moneda,
         "decisor_principal": cfg.decisor, "modelo": cfg.modelo if con_claude else None,
         "alias": ciego.alias if ciego else None, "uso_claude": ciego.uso if ciego else None,
         "comparacion": motor.comparacion(),
@@ -188,9 +189,11 @@ def main() -> None:
     ap.add_argument("--capital", type=float, help="capital inicial (por defecto, el de .env)")
     ap.add_argument("--reglas", action="store_true", help="solo reglas (sin Claude)")
     ap.add_argument("--solo-claude", action="store_true", help="Claude decide solo, sin reglas")
+    ap.add_argument("--continuar", action="store_true", help="seguir una simulación de hoy que se cortó")
     a = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    r = simular(a.anos, con_claude=not a.reglas, modo="claude" if a.solo_claude else "hibrido", capital=a.capital)
+    r = simular(a.anos, con_claude=not a.reglas, modo="claude" if a.solo_claude else "hibrido", capital=a.capital,
+                continuar=a.continuar)
     c = r["comparacion"]
     for k in ("agente", "reglas", "spy"):
         print(k, {x: c[k].get(x) for x in ("rentabilidad", "max_drawdown", "operaciones", "comisiones")})
