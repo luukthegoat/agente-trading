@@ -77,7 +77,7 @@ def validar(ordenes: list[Orden], cartera: Cartera, precios: dict[str, float], c
     return validas, rechazos
 
 
-VETO = ("vender", "evitar")   # posturas de Claude que sacan un valor del plan
+VETO = ("vender",)            # postura de Claude que saca un valor del plan (y lo vende si se tiene)
 AJUSTE_INTERES = 0.05        # cada punto de interés de Claude (sobre 3) suma 5 puntos de momentum
 OPINION_FUERTE = 4           # interés mínimo para que Claude meta un valor entre revisiones
 
@@ -87,8 +87,10 @@ class EstrategiaReglas:
     con más fuerza (momentum de 60 sesiones) que están por encima de su media de 50, a partes iguales.
 
     Con `contexto["opiniones"]` (las valoraciones de Claude) funciona como híbrido:
-    - un valor que Claude quiere vender o evitar sale del plan (y se vende ya si está en cartera);
-    - el interés de Claude (1-5) sube o baja cada valor en el ranking;
+    - un valor que Claude quiere vender sale del plan (y se vende ya si está en cartera);
+    - el interés de Claude (1-5) sube o baja cada valor en el ranking («evitar» con interés bajo
+      lo baja, pero no lo veta: en el histórico, vetar por sobrecompra sacaba a la cartera de
+      los valores que más subían);
     - entre revisiones, si hay hueco, compra un valor que Claude recomienda con fuerza.
     Fuera de eso, entre revisiones no se opera: menos comisiones y no se persigue el ruido."""
 
@@ -201,7 +203,7 @@ class EstrategiaReglas:
             if s in valoraciones:
                 continue
             if f["veto_claude"]:
-                valora(s, "evitar", 1, "Claude lo desaconseja ahora.")
+                valora(s, "evitar", 1, "Claude recomienda vender: queda fuera del plan.")
             elif not f["sobre_sma50"]:
                 valora(s, "evitar", 2 if (f["momentum60"] or 0) > 0 else 1,
                        f"Por debajo de su media de 50 sesiones ({desc(s)}).")

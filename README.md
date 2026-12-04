@@ -29,8 +29,10 @@ Con el piloto automático, cada 5 minutos el agente:
    - **Claude** (`claude-haiku-5-5` por defecto) no da órdenes: da su **opinión sobre cada valor**
      (postura e interés de 1 a 5), con indicadores, el ranking de las reglas y noticias, y el
      sistema la aplica:
-     - «vender» o «evitar» saca el valor del plan y, si está en cartera, se vende ya;
+     - «vender» saca el valor del plan y, si está en cartera, se vende ya (solo con un motivo
+       concreto, como una noticia o unos resultados);
      - el interés sube o baja el valor en el ranking (cada punto sobre 3 = 5 puntos de momentum);
+       «evitar» con interés bajo lo baja, pero no lo veta;
      - «comprar» con interés 4–5 compra ya si hay hueco y el valor está sobre su media de 50.
 
      Sus opiniones valen 5 días. Si Claude falla o no hay clave, las reglas siguen solas.

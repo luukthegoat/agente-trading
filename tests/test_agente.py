@@ -964,7 +964,7 @@ class TestRotacion(unittest.TestCase):
     def test_opiniones_de_claude(self):
         c = Cartera(1000)
         c.comprar("d", "A", 200, 10, "", "t")
-        op = {"A": {"postura": "evitar", "interes": 1, "motivo": "resultados malos"},
+        op = {"A": {"postura": "vender", "interes": 1, "motivo": "resultados malos"},
               "C": {"postura": "comprar", "interes": 5, "motivo": "buena noticia"}}
         # Veto: A se vende aunque no toque revisión; C entra en el hueco por la recomendación fuerte
         ordenes, _ = EstrategiaReglas().decidir(self.ctx(c, rebalanceo=False, opiniones=op), c, self.cfg)
@@ -974,6 +974,11 @@ class TestRotacion(unittest.TestCase):
         self.assertEqual(rank[0], "C")
         self.assertNotIn("A", rank)
         self.assertNotIn("D", rank)
+        # «evitar» solo baja en el ranking: no veta
+        rank2 = EstrategiaReglas.ranking(self.ind, {"A": {"postura": "evitar", "interes": 1}})
+        a = next(f for f in rank2 if f["simbolo"] == "A")
+        self.assertTrue(a["apto"])
+        self.assertAlmostEqual(a["puntuacion"], 0.30 - 0.10)
 
 
 class TestHibrido(unittest.TestCase):
@@ -989,7 +994,7 @@ class TestHibrido(unittest.TestCase):
         s0 = m.mercado.simbolos[0]
         claude = mock.Mock(nombre="claude")
         claude.decidir.return_value = ([], "veo riesgo")
-        claude.valoraciones = [{"simbolo": s0, "postura": "evitar", "interes": 1, "motivo": "riesgo"}]
+        claude.valoraciones = [{"simbolo": s0, "postura": "vender", "interes": 1, "motivo": "riesgo"}]
         m.claude = claude
         for _ in range(30):
             m.ciclo()
